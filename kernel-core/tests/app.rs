@@ -308,3 +308,206 @@ fn deeply_nested_types_are_refused_before_the_vm_sees_them() {
         );
     }
 }
+
+/// One encoded type.
+type Ty = Vec<u8>;
+/// The field types of each variant.
+type SumDef = Vec<Vec<Ty>>;
+
+const I64: u8 = 0;
+const BOOL: u8 = 1;
+fn sum_ref(i: usize) -> Ty {
+    vec![5, i as u8, 0]
+}
+fn types(list: &[Ty]) -> Vec<u8> {
+    [&(list.len() as u16).to_le_bytes()[..], &list.concat()].concat()
+}
+/// An image assembled by hand, because the compiler would not make these.
+fn image_with_sums(
+    core_hash: u8,
+    sums: &[SumDef],
+    (args, results): (&[Ty], &[Ty]),
+    calls: &[Vec<u8>],
+    code: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut b = b"BIRC\x01\x0c".to_vec(); // version 1, FLAG_SUM_TYPES | FLAG_PARAM_CAPS
+    b.extend([core_hash; 32]);
+    b.extend([0; 8]); // effects
+    b.extend([8, 0]); // registers
+    b.extend((sums.len() as u16).to_le_bytes());
+    for s in sums {
+        b.extend((s.len() as u16).to_le_bytes());
+        for fields in s {
+            b.extend(types(fields));
+        }
+    }
+    b.extend(types(args));
+    b.extend(types(results));
+    b.extend([0; 2]); // strings
+    b.extend((calls.len() as u16).to_le_bytes());
+    b.extend(calls.concat());
+    b.extend((code.len() as u32).to_le_bytes());
+    b.extend(code.concat());
+    b
+}
+/// `chan_recv_t` of a message that holds no caps. The VM checks that by walking its type.
+fn receive(message: &Ty) -> Vec<u8> {
+    [&[35, 4], &message[..], &[1, 0, 0, 0, 4, 0], &[0; 8]].concat()
+}
+/// An app of one cell that does nothing but name types. It is no valid entry.
+fn check_types(sums: &[SumDef], code: &[Vec<u8>]) -> Result<()> {
+    check(&Cells {
+        root: [7; 32],
+        cells: vec![([7; 32], image_with_sums(7, sums, (&[], &[]), &[], code))],
+    })
+}
+/// `n` sums, each naming the one before in all 16 fields.
+fn exploding(n: usize) -> Vec<SumDef> {
+    let level = |i: usize| match i {
+        0 => vec![vec![vec![I64]; 4]; 4],
+        _ => vec![vec![sum_ref(i - 1); 4]; 4],
+    };
+    (0..n).map(level).collect()
+}
+fn quickly<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let start = std::time::Instant::now();
+    let r = f();
+    let took = start.elapsed();
+    assert!(took.as_millis() < 1_000, "{what} took {took:?}");
+    r
+}
+
+/// Seven levels take the VM seconds, and sixteen take it forever.
+#[test]
+fn exploding_sum_types_are_refused_quickly() {
+    for n in [7, 16] {
+        let sums = exploding(n);
+        let code = [receive(&sum_ref(n - 1))];
+        let r = quickly("exploding sums", || check_types(&sums, &code));
+        assert_eq!(r, Err(Error::BadImage), "{n} levels");
+    }
+    // The same growth through the message types of channels.
+    let hidden = |i: usize| match i {
+        0 => vec![vec![vec![I64]]],
+        _ => vec![vec![[vec![8, 13], sum_ref(i - 1)].concat(); 4]; 4],
+    };
+    let sums: Vec<_> = (0..16).map(hidden).collect();
+    let r = quickly("hidden sums", || check_types(&sums, &[]));
+    assert_eq!(r, Err(Error::BadImage));
+}
+
+#[test]
+fn the_sum_limit_is_256_expanded_types() {
+    // A sum weighs 1 plus its fields; the chain adds up to 1 + 2 + ... + 21 = 231, and 1.
+    let chain = |last: usize| vec![vec![vec![nested(21)]], vec![vec![vec![I64]; last]]];
+    let two = |last| [chain(last), vec![vec![vec![vec![I64]; 4]; 4]]].concat();
+    assert_eq!(check_types(&two(4), &[]), Err(Error::BadEntry)); // 233 + 5 + 17 = 255
+    assert_eq!(
+        check_types(&[two(3), vec![vec![vec![vec![BOOL]]]]].concat(), &[]),
+        Err(Error::BadEntry) // 233 + 4 + 17 + 2 = 256
+    );
+    assert_eq!(
+        check_types(&[two(4), vec![vec![vec![vec![BOOL]]]]].concat(), &[]),
+        Err(Error::BadImage) // 257
+    );
+}
+
+/// The slowest images found that stay under the limit, with as many instructions as fit.
+#[test]
+fn the_worst_sums_under_the_limit_are_checked_quickly() {
+    let doubling: Vec<SumDef> = (0..7)
+        .map(|i| match i {
+            0 => vec![vec![]],
+            _ => vec![vec![sum_ref(i - 1); 2]],
+        })
+        .collect(); // 1 + 3 + 7 + ... + 127 = 247
+    let deep = vec![vec![vec![nested(21)]]];
+    let link = [&[35, 4, 5, 0, 0, 1, 0, 0, 0, 2, 0][..], &[0; 4]].concat(); // of a cap: linear
+    for (sums, code) in [(doubling, receive(&sum_ref(6))), (deep, link)] {
+        let r = quickly("the worst case", || check_types(&sums, &vec![code; 512]));
+        assert_eq!(r, Err(Error::BadEntry));
+    }
+}
+
+/// A call compares the types on both sides, so the same growth would stall a tick.
+#[test]
+fn sums_in_a_call_are_bounded_too() {
+    let app = |sums: &[SumDef]| {
+        let top = sum_ref(sums.len() - 1);
+        let make = [&[28, 0, 0][..], &top[1..], &[0; 4]].concat(); // variant 0, no fields
+        let callee = image_with_sums(
+            1,
+            sums,
+            (&[], std::slice::from_ref(&top)),
+            &[],
+            &[make, vec![12, 1, 0, 0, 0]],
+        );
+        let target = [vec![1; 32], types(&[]), types(&[top]), vec![0; 8]].concat();
+        let root = image_with_sums(
+            2,
+            sums,
+            (&[vec![I64]], &[vec![BOOL], vec![I64]]),
+            &[target],
+            &[
+                vec![8, 0, 0, 0, 0, 1, 0, 1, 0], // register 1 = call 0 ()
+                vec![1, 2, 0, 1],                // register 2 = true
+                vec![12, 2, 0, 2, 0, 0, 0],
+            ],
+        );
+        Cells {
+            root: [2; 32],
+            cells: vec![([1; 32], callee), ([2; 32], root)],
+        }
+    };
+    // An empty first variant lets the values stay trivial while the types grow.
+    let growing = |n: usize, width: usize| -> Vec<SumDef> {
+        let level = |i: usize| match i {
+            0 => vec![vec![]],
+            _ => vec![vec![], vec![sum_ref(i - 1); width]],
+        };
+        (0..n).map(level).collect()
+    };
+    let r = quickly("the call", || check(&app(&growing(16, 4))));
+    assert_eq!(r, Err(Error::BadImage));
+    let r = quickly("the call", || {
+        tick_once(&app(&growing(7, 2)), &mut Host::default())
+    });
+    assert_eq!(r, Ok((true, 0, 0)));
+}
+
+#[test]
+fn an_app_using_sums_across_cells_runs() {
+    let c = compile(&[
+        (
+            "half",
+            "(program [] ((%x i64)) -> ((sum () (i64 bool)))
+              (%yes (const bool true)) (%r (inject (sum () (i64 bool)) 1 %x %yes)) (results %r))",
+        ),
+        (
+            "root",
+            "(program [] ((%t i64)) -> (bool i64)
+              (%s (call @half %t))
+              ((%n %b) (match %s
+                (arm 0 () (%z (const i64 0)) (%no (const bool false)) (results %z %no))
+                (arm 1 (%i %j) (results %i %j))))
+              (results %b %n))",
+        ),
+    ]);
+    let l = lay_out(&c);
+    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
+    let r = l.app().unwrap();
+    let r = r.tick(&mut Host::default(), &mut scratch, 42, 0);
+    assert_eq!(r, Ok((true, 42, 0)));
+}
+
+#[test]
+fn unfinished_sum_definitions_are_refused() {
+    let whole = image_with_sums(7, &exploding(2), (&[], &[]), &[], &[]);
+    for n in 0..whole.len() {
+        let c = Cells {
+            root: [7; 32],
+            cells: vec![([7; 32], [&whole[..n], &[0xFF]].concat())],
+        };
+        assert_eq!(check(&c), Err(Error::BadImage), "cut at {n}");
+    }
+}

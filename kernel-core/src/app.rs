@@ -4,7 +4,8 @@ use crate::manifest::{Manifest, MAX_CELLS, MAX_TOTAL};
 use crate::{Error, Result};
 use binaric_embed::{
     vm_exec, EmbedError, EmbedHost, HostArg, HostResult, HwGrants, ResourceId, SliceResolver,
-    ValType, VmScratch, XipImage,
+    ValType, VmScratch, XipImage, BIRC_MAGIC, BIRC_VERSION, FLAG_SUM_TYPES, MAX_SUMS,
+    MAX_SUM_FIELDS, MAX_SUM_VARIANTS,
 };
 
 pub const ARENA: usize = MAX_TOTAL as usize;
@@ -27,6 +28,8 @@ const MAX_REGS: u16 = 160;
 const FUEL: u64 = 100_000;
 /// Upstream's `MAX_TYPES`: no valid image nests channel types deeper than its type table holds.
 const MAX_NESTING: usize = 32;
+/// Total weight of one image's sum types, see `sums_fit`. The heaviest Binaric sample weighs 55.
+const MAX_SUM_WEIGHT: u32 = 256;
 
 /// Where each cell sits in the arena, in manifest order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,13 +127,89 @@ fn nests_too_deep(bytes: &[u8]) -> bool {
     })
 }
 
+/// Whether the image's sum types are cheap to walk.
+///
+/// A sum may name earlier sums many times over. The VM walks that as a tree, when it loads some
+/// instructions and at every call, and charges no fuel for it: each level can cost 16 times the
+/// one before, so sixteen levels would never finish. A sum therefore weighs 1 plus its fields,
+/// with earlier sums counted in full each time. A channel type nested d deep adds d, because the
+/// VM searches its type table again at each depth.
+///
+/// Types elsewhere in an image can only name these sums, and each list, value and instruction
+/// that does is limited by a table size or by fuel. They multiply the cost, but cannot compound
+/// it. A tick that is still too slow meets the watchdog, like any other hung app.
+fn sums_fit(bytes: &[u8]) -> bool {
+    sum_weight(bytes).is_some_and(|w| w <= MAX_SUM_WEIGHT)
+}
+
+/// The total, or None if it is over the limit or the image is not one the VM would accept.
+fn sum_weight(mut b: &[u8]) -> Option<u32> {
+    let b = &mut b;
+    if take::<4>(b)? != BIRC_MAGIC || take::<1>(b)? != [BIRC_VERSION] {
+        return None;
+    }
+    let [flags] = take(b)?;
+    take::<42>(b)?; // core_hash, effects, register count
+    if flags & FLAG_SUM_TYPES == 0 {
+        return Some(0);
+    }
+    let mut weights = [0; MAX_SUMS];
+    let mut total = 0;
+    for i in 0..count(b, MAX_SUMS)? {
+        let mut weight = 1;
+        for _ in 0..count(b, MAX_SUM_VARIANTS)? {
+            for _ in 0..count(b, MAX_SUM_FIELDS)? {
+                weight += type_weight(b, &weights[..i])?;
+                if weight > MAX_SUM_WEIGHT {
+                    return None; // also keeps the sums far from overflowing
+                }
+            }
+        }
+        weights[i] = weight;
+        total += weight;
+    }
+    Some(total)
+}
+
+/// Reads one type, which may name only the `earlier` sums.
+fn type_weight(b: &mut &[u8], earlier: &[u32]) -> Option<u32> {
+    let (mut weight, mut depth) = (0, 0);
+    loop {
+        let [tag] = take(b)?;
+        weight += match tag {
+            0 | 1 | 2 | 4 | 7 => 1,        // i64, bool, str, bytes, buf
+            3 => take::<1>(b).map(|_| 1)?, // a plain cap
+            6 => take::<3>(b).map(|_| 1)?, // a numbered cap
+            5 => *earlier.get(u16::from_le_bytes(take(b)?) as usize)?,
+            8 if depth < MAX_NESTING as u32 => {
+                take::<1>(b)?; // tx or rx; the message type follows
+                depth += 1;
+                weight += depth;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some(weight);
+    }
+}
+
+fn take<const N: usize>(b: &mut &[u8]) -> Option<[u8; N]> {
+    let (head, rest) = b.split_first_chunk()?;
+    *b = rest;
+    Some(*head)
+}
+fn count(b: &mut &[u8], max: usize) -> Option<usize> {
+    let n = u16::from_le_bytes(take(b)?) as usize;
+    (n <= max).then_some(n)
+}
+
 fn image<'a>(arena: &'a [u8], layout: &Layout, m: &Manifest, i: usize) -> Result<XipImage<'a>> {
     let (at, len) = layout.spans[i];
     let bytes = arena
         .get(at as usize..)
         .and_then(|b| b.get(..len as usize))
         .ok_or(Error::Malformed)?;
-    if nests_too_deep(bytes) {
+    if nests_too_deep(bytes) || !sums_fit(bytes) {
         return Err(Error::BadImage);
     }
     let image = XipImage::validate(bytes, EFFECTS).map_err(|e| match e {
