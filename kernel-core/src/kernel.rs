@@ -51,8 +51,9 @@ pub struct Kernel<F: Flash> {
     flash: F,
     config: Config,
     state: State,
-    /// `state` came from flash, so an empty owner set really means unclaimed.
-    trusted: bool,
+    /// `Ok` if `state` came from flash, so that an empty owner set really means unclaimed.
+    /// Otherwise the reason: `Corrupt`, or `Flash` if it could not be read.
+    trusted: Result<()>,
     /// Run nothing until a commit, a reset or the next boot.
     halted: bool,
     /// The app that `state` calls active is in the arena.
@@ -72,7 +73,7 @@ impl<F: Flash> Kernel<F> {
             flash,
             config,
             state: State::new(),
-            trusted: false,
+            trusted: Err(Error::Corrupt),
             halted: true,
             running: false,
             healthy_since: None,
@@ -87,11 +88,10 @@ impl<F: Flash> Kernel<F> {
     ///
     /// `crashes` counts watchdog and panic resets (`abnormal`) of a confirmed app. At 3, `load`
     /// gives None. The caller keeps it in RTC memory and zeroes it at power-on, and never
-    /// otherwise: the kernel zeroes it after a commit, a rollback or `HEALTHY_MS`. Anything less
+    /// otherwise: the kernel zeroes it when a new app or owner arrives, after a rollback or after `HEALTHY_MS`. Anything less
     /// would let an app that hangs over and over keep the user from ever resetting the device.
     ///
-    /// After an error the device idles but must keep serving USB and the button: `Corrupt` needs
-    /// a factory reset, and anything else a new app or another boot.
+    /// After an error the device idles but must keep serving USB and the button; see `ready`.
     pub fn boot(&mut self, abnormal: bool, crashes: &mut u8) -> Result<Booted> {
         self.drop_pending();
         self.running = false;
@@ -118,10 +118,12 @@ impl<F: Flash> Kernel<F> {
             }
             return Ok(Booted::Normal);
         }
+        // The count belongs to an app that was confirmed, not to this one. A commit normally
+        // zeroes it, but not one that landed and then reported a flash error.
+        *crashes = 0;
         if self.state.trial >= MAX_BOOTS {
             self.last_error = Some(Error::AppFailed);
             self.roll_back()?;
-            *crashes = 0;
             self.halted = false;
             return Ok(Booted::RolledBack);
         }
@@ -132,7 +134,7 @@ impl<F: Flash> Kernel<F> {
     }
 
     pub fn ownership(&self) -> Ownership {
-        if !self.trusted {
+        if self.trusted.is_err() {
             Ownership::Corrupt
         } else if self.state.owners().is_empty() {
             Ownership::Unclaimed
@@ -162,7 +164,7 @@ impl<F: Flash> Kernel<F> {
     }
     /// The manifest of the app that the last `load` or `commit` put in the arena.
     pub fn running(&self) -> Option<Manifest<'_>> {
-        if !self.trusted || !self.running {
+        if self.trusted.is_err() || !self.running {
             return None;
         }
         Manifest::parse(self.state.active.get()).ok()
@@ -176,13 +178,16 @@ impl<F: Flash> Kernel<F> {
     pub fn load(&mut self, arena: &mut [u8; ARENA], crashes: &mut u8) -> Option<Layout> {
         self.running = false;
         self.healthy_since = None;
-        if !self.trusted || self.halted {
+        if self.trusted.is_err() || self.halted {
             return None;
         }
         if !self.state.active.is_empty() {
             match read_checked(&mut self.flash, &self.state, &self.state.active, arena) {
                 Ok(layout) => {
                     self.running = true;
+                    if self.state.trial > 0 {
+                        *crashes = 0; // as in `boot`, but without a restart in between
+                    }
                     return Some(layout);
                 }
                 Err(e) => {
@@ -334,16 +339,16 @@ impl<F: Flash> Kernel<F> {
     }
 
     fn claimable<'c>(&self, claim: &'c [u8]) -> Result<Claim<'c>> {
-        match self.ownership() {
-            Ownership::Unclaimed => Claim::parse(claim),
-            Ownership::Claimed => Err(Error::AlreadyClaimed),
-            Ownership::Corrupt => Err(Error::Corrupt),
+        self.ready()?;
+        if !self.state.owners().is_empty() {
+            return Err(Error::AlreadyClaimed);
         }
+        Claim::parse(claim)
     }
 
     /// Only call this once BOOT was pressed for the fingerprint of exactly these bytes.
-    /// Removes any app.
-    pub fn accept_claim(&mut self, claim: &[u8]) -> Result<()> {
+    /// Removes any app, and zeroes `crashes`, the counter given to `boot`.
+    pub fn accept_claim(&mut self, claim: &[u8], crashes: &mut u8) -> Result<()> {
         let c = self.claimable(claim)?;
         self.drop_pending();
         self.running = false;
@@ -352,6 +357,8 @@ impl<F: Flash> Kernel<F> {
         self.state.seq_floor = c.min_seq();
         let r = self.save_both();
         self.note(r)?;
+        *crashes = 0;
+        self.halted = false;
         self.last_error = None;
         Ok(())
     }
@@ -396,11 +403,11 @@ impl<F: Flash> Kernel<F> {
     }
 
     /// Only call this after BOOT was held for 10 seconds. Works in every state. Cells go first,
-    /// so an unclaimed device never holds old ones. If it fails, repeat it.
-    pub fn factory_reset(&mut self) -> Result<()> {
+    /// so an unclaimed device never holds old ones. If it fails, repeat it. Zeroes `crashes`.
+    pub fn factory_reset(&mut self, crashes: &mut u8) -> Result<()> {
         self.drop_pending();
         self.running = false;
-        if !self.trusted {
+        if self.trusted.is_err() {
             // Finds the newest bank if a passing read error hid it, so that it is erased last.
             let _ = self.reload();
         }
@@ -409,14 +416,18 @@ impl<F: Flash> Kernel<F> {
             self.save_both()
         });
         self.note(r)?;
-        self.trusted = true;
+        self.trusted = Ok(());
+        *crashes = 0;
         self.halted = false;
         self.last_error = None;
         Ok(())
     }
 
-    fn ready(&self) -> Result<()> {
-        self.trusted.then_some(()).ok_or(Error::Corrupt)
+    /// Why the device accepts nothing but a factory reset, if so. `Corrupt`: only that helps.
+    /// `Flash`: the state could not be read, so the owners and the app may still be there, and a
+    /// restart comes first.
+    pub fn ready(&self) -> Result<()> {
+        self.trusted
     }
     fn note<T>(&mut self, r: Result<T>) -> Result<T> {
         if let Err(e) = r {
@@ -427,10 +438,26 @@ impl<F: Flash> Kernel<F> {
 
     /// The only place that decides whether `state` can be believed.
     fn reload(&mut self) -> Result<Loaded> {
-        self.trusted = false;
-        let loaded = self.state.load(&mut self.flash, &mut self.buf)?;
-        self.trusted = loaded != Loaded::Corrupt;
-        Ok(loaded)
+        let mut unreadable = false;
+        for attempt in 0..READS {
+            match self.state.load(&mut self.flash, &mut self.buf) {
+                Ok(Loaded::Corrupt) => {}
+                // A chip that just failed may also read as blank, and that would mean unclaimed.
+                Ok(Loaded::Fresh) if attempt > 0 => unreadable = true,
+                Ok(loaded) => {
+                    self.trusted = Ok(());
+                    return Ok(loaded);
+                }
+                Err(_) => unreadable = true,
+            }
+        }
+        self.state.clear();
+        if unreadable {
+            self.trusted = Err(Error::Flash);
+            return Err(Error::Flash);
+        }
+        self.trusted = Err(Error::Corrupt);
+        Ok(Loaded::Corrupt)
     }
     /// After a failed write only flash knows whether the old or the new state holds.
     fn save(&mut self) -> Result<()> {

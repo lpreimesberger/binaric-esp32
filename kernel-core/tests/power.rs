@@ -81,7 +81,7 @@ fn claim_from_running() {
     let request = claim(10, &[alice().pk]);
     both_happen(cut_everywhere(
         &d.snapshot(),
-        |d| d.k.accept_claim(&request),
+        |d| d.k.accept_claim(&request, &mut d.crashes),
         strictly,
     ));
 }
@@ -246,7 +246,7 @@ fn reset_from_valid() {
     // An interrupted reset may leave the device owned, with no app.
     let (_, new) = cut_everywhere(
         &d.snapshot(),
-        |d| d.k.factory_reset(),
+        |d| d.k.factory_reset(&mut d.crashes),
         |v, before| {
             v.app == AppState::Idle
                 && v.answer.is_none()
@@ -263,7 +263,7 @@ fn reset_from_corrupt() {
     d.corrupt();
     both_happen(cut_everywhere(
         &d.snapshot(),
-        |d| d.k.factory_reset(),
+        |d| d.k.factory_reset(&mut d.crashes),
         strictly,
     ));
 }
@@ -286,7 +286,7 @@ fn first_boot() {
             let mut d = Dev::on(d.snapshot());
             if d.k.ownership() == Ownership::Corrupt {
                 assert_eq!(cut, 9, "only the very first header can do this");
-                d.k.factory_reset().unwrap();
+                d.k.factory_reset(&mut d.crashes).unwrap();
                 d.reset(false);
             }
             assert_eq!(d.k.ownership(), Ownership::Unclaimed, "cut {cut}");
@@ -331,7 +331,9 @@ fn lose_every_write(base: &SimFlash, op: impl Fn(&mut Dev) -> Result<()>) {
 #[test]
 fn a_lost_write_is_never_a_successful_claim() {
     let request = claim(10, &[alice().pk]);
-    lose_every_write(&Dev::blank().snapshot(), |d| d.k.accept_claim(&request));
+    lose_every_write(&Dev::blank().snapshot(), |d| {
+        d.k.accept_claim(&request, &mut d.crashes)
+    });
 }
 
 #[test]
@@ -353,7 +355,9 @@ fn a_lost_write_is_never_a_successful_commit() {
 #[test]
 fn a_lost_write_is_never_a_successful_reset() {
     // Without an app, so that `before` holds until the state is written.
-    lose_every_write(&Dev::alices().snapshot(), |d| d.k.factory_reset());
+    lose_every_write(&Dev::alices().snapshot(), |d| {
+        d.k.factory_reset(&mut d.crashes)
+    });
 }
 
 /// Nor may a reset leave cells behind, or give up the owner before they are gone.
@@ -361,20 +365,20 @@ fn a_lost_write_is_never_a_successful_reset() {
 fn a_lost_erase_is_never_a_successful_reset() {
     let base = Dev::running(1, 20).snapshot();
     let mut clean = Dev::on(base.clone());
-    clean.k.factory_reset().unwrap();
+    clean.k.factory_reset(&mut clean.crashes).unwrap();
     let mut failures = 0;
     for n in 0..clean.mutations() {
         let mut d = Dev::on(base.clone());
         d.flash.0.borrow_mut().drop_at = Some(n);
         let cells = (CELLS_BASE - STATE_BASE) as usize;
-        if d.k.factory_reset().is_err() {
+        if d.k.factory_reset(&mut d.crashes).is_err() {
             failures += 1;
             let blank = d.snapshot().mem[cells..].iter().all(|b| *b == 0xFF);
             assert!(
                 blank || d.k.ownership() == Ownership::Claimed,
                 "mutation {n}"
             );
-            d.k.factory_reset().unwrap();
+            d.k.factory_reset(&mut d.crashes).unwrap();
         }
         let flash = d.snapshot();
         assert!(

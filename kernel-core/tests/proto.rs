@@ -203,7 +203,7 @@ impl Rig {
         let Some(bytes) = self.s.claim_bytes(self.now) else {
             return false;
         };
-        let r = self.d.k.accept_claim(bytes);
+        let r = self.d.k.accept_claim(bytes, &mut self.d.crashes);
         self.s.finish_claim(r.is_ok());
         r.is_ok()
     }
@@ -549,13 +549,13 @@ fn a_factory_reset_drops_uploads_and_claims() {
     let mut r = Rig::blank();
     r.upload(MANIFEST, &counter(1).manifest(None, 1));
     r.begin(CELL, 4, hash(b"abcd"));
-    r.d.k.factory_reset().unwrap();
+    r.d.k.factory_reset(&mut r.d.crashes).unwrap();
     r.s.reset();
     assert_eq!(r.data(0, b"abcd"), no(Error::BadRequest));
     assert_eq!(r.ask(COMMIT, b""), no(Error::NothingPending));
 
     let mut r = Rig::waiting();
-    r.d.k.factory_reset().unwrap();
+    r.d.k.factory_reset(&mut r.d.crashes).unwrap();
     r.s.reset();
     assert!(!r.press());
     let s = r.status();
@@ -585,6 +585,24 @@ fn a_corrupt_device_only_tells_its_status() {
     assert_eq!(
         (s.ownership, s.app, s.root),
         (Ownership::Corrupt, AppState::Idle, [0; 32])
+    );
+}
+
+/// The sender must learn that a restart may help, before it thinks of a reset.
+#[test]
+fn a_device_that_could_not_read_its_state_says_why() {
+    let mut r = Rig::on(Dev::running(1, 20));
+    r.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    r.d.reset(false);
+    r.d.flash.0.borrow_mut().fail_reads = 0;
+    for kind in [BEGIN, DATA, END, COMMIT] {
+        assert_eq!(r.ask(kind, b""), no(Error::Flash));
+        assert_eq!(r.action, Action::None);
+    }
+    let s = r.status();
+    assert_eq!(
+        (s.ownership, s.last_error),
+        (Ownership::Corrupt, Some(Error::Flash))
     );
 }
 

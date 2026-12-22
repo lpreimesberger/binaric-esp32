@@ -1,6 +1,6 @@
 use super::{Status, BEGIN, COMMIT, DATA, END, MAX_PAYLOAD, STATUS, STATUS_LEN};
 use crate::flash::Flash;
-use crate::kernel::{Kernel, Ownership};
+use crate::kernel::Kernel;
 use crate::manifest::{MAX_CELL_LEN, MAX_MANIFEST};
 use crate::owners::{MAX_CHANGE, MAX_CLAIM};
 use crate::{Error, Hash, Result};
@@ -189,8 +189,8 @@ impl Session {
         if self.claim == ClaimProgress::Waiting {
             return refuse(Error::AwaitingPresence); // `buf` is what the screen shows
         }
-        if k.ownership() == Ownership::Corrupt {
-            return refuse(Error::Corrupt);
+        if let Err(e) = k.ready() {
+            return refuse(e); // `Corrupt`, or `Flash` if a restart may help
         }
         // A refused request also ends the upload, so the sender always restarts from `BEGIN`.
         let upload = self.upload.take();

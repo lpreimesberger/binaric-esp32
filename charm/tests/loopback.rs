@@ -170,17 +170,17 @@ impl Board {
             if self.reset_at.is_some_and(|t| self.now >= t) {
                 self.reset_at = None;
                 // As in the firmware, a failed reset is shown and left for the user to repeat.
-                let _ = self.d.k.factory_reset();
+                let _ = self.d.k.factory_reset(&mut self.d.crashes);
                 self.s.reset();
                 self.restart_app();
             }
             if let Some(claim) = self.s.claim_bytes(self.now) {
                 let (_, since) = self.prompt.unwrap();
                 if self.press_after.is_some_and(|t| self.now - since >= t) {
-                    let r = self
-                        .d
-                        .k
-                        .accept_claim(self.swapped_claim.as_deref().unwrap_or(claim));
+                    let r = self.d.k.accept_claim(
+                        self.swapped_claim.as_deref().unwrap_or(claim),
+                        &mut self.d.crashes,
+                    );
                     self.s.finish_claim(r.is_ok());
                     self.restart_app();
                 }
@@ -725,7 +725,7 @@ fn the_last_sequence_number_is_never_used() {
     }
     let mut d = Dev::blank();
     let claim = common::claim(u32::MAX - 1, &[public(&key(1))]);
-    d.k.accept_claim(&claim).unwrap();
+    d.k.accept_claim(&claim, &mut d.crashes).unwrap();
     let c = Board::on(d);
     failed(c.push(1, Some(&key(1))), &["used up"]);
     failed(c.owners(&key(1), &[&key(2)]), &["used up"]);

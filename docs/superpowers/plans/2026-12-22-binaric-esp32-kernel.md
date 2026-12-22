@@ -1073,9 +1073,9 @@ impl<F: Flash> Kernel<F> {
     pub fn app_failed(&mut self) -> Result<bool>; // true if it rolled back
 
     pub fn check_claim(&self, claim: &[u8]) -> Result<[u8; 8]>; // fingerprint; changes nothing
-    pub fn accept_claim(&mut self, claim: &[u8]) -> Result<()>; // caller has seen BOOT pressed
+    pub fn accept_claim(&mut self, claim: &[u8], crashes: &mut u8) -> Result<()>; // caller has seen BOOT pressed
     pub fn change_owners(&mut self, change: &[u8], crashes: &mut u8) -> Result<()>;
-    pub fn factory_reset(&mut self) -> Result<()>;
+    pub fn factory_reset(&mut self, crashes: &mut u8) -> Result<()>;
 }
 ```
 
@@ -1090,7 +1090,7 @@ Rules that are easy to get wrong:
   7. `accept_claim` re-parses, requires `Unclaimed`, clears apps and pending, sets owners and floor, then `save_both`.
   8. `change_owners` checks device, signer, `seq > floor` and signature; drops any app the new set cannot verify, promoting a verifiable `prev`; drops pending; then `save_both`.
   9. `factory_reset` drops pending, runs `cells::erase_all`, then clears the state and calls `save_both`. This order means an unclaimed device never holds old cells.
-  10. `boot` counts a crash only if the app was confirmed **before** this boot. Only power-on, a commit, a rollback and `HEALTHY_MS` of healthy running zero the counter. The idle state it causes is not persisted.
+  10. `boot` counts a crash only if the app was confirmed **before** this boot. Only power-on, a new app or owner, a factory reset, a rollback and `HEALTHY_MS` of healthy running zero the counter. The idle state it causes is not persisted.
   11. `erase_all` skips blank slots, so an interrupted reset makes progress when repeated.
   12. `in_use` for `cells::write` covers active, previous **and** pending.
 

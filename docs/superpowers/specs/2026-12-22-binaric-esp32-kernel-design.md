@@ -143,6 +143,9 @@ writes the new snapshot there, header last. The valid bank with the highest gene
 - No valid bank, and any header not blank (including partly written): **corrupt**. Power loss in
   the short first-boot write can cause this; a factory reset clears it. The device runs nothing and accepts nothing
   except a factory reset. It must never fall back to unclaimed.
+- A bank that cannot be **read** is not corruption. After three failed attempts the device is locked
+  in the same way and reports the state `corrupt`, but with the error `Flash`: a restart may
+  bring everything back, while a factory reset would destroy it.
 
 ### 5.2 Cell slots
 
@@ -277,9 +280,9 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 
 - The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For an
   app that was already confirmed, RTC memory counts resets caused by a watchdog or panic (a panic
-  halts until the watchdog fires). Trial apps are not counted. Only power-on, a commit, a rollback
-  or 10 minutes of continuous healthy running zero the count; confirmation and other restarts do
-  not, or an app that hangs again and again could prevent a factory reset. The third crash
+  halts until the watchdog fires). Trial apps are not counted, and have a count of zero. Only
+  power-on, a new app, a claim, a factory reset, a rollback or 10 minutes of continuous healthy
+  running zero the count; confirmation and other restarts do not, or an app that hangs again and again could prevent a factory reset. The third crash
   leaves the device idle, with USB and BOOT working, until a new commit, a factory reset or a
   power cycle.
 - Flash errors are reported and leave the previous state bank intact.
