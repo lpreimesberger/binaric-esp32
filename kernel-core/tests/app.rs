@@ -260,3 +260,51 @@ fn a_missing_callee_fails_without_panicking() {
     c.cells.retain(|(h, _)| *h == c.root);
     assert_eq!(tick_once(&c, &mut Host::default()), Err(Error::AppFailed));
 }
+
+/// The smallest valid image, whose arguments are `args`: encoded types, one after another.
+fn image_with_args(count: u8, args: &[u8]) -> Cells {
+    let mut b = b"BIRC\x01\x08".to_vec(); // version 1, FLAG_PARAM_CAPS
+    b.extend([7; 32]); // core_hash
+    b.extend([0; 8]); // effects
+    b.extend([8, 0]); // registers
+    b.extend([count, 0]);
+    b.extend(args);
+    b.extend([0; 6]); // no results, strings or calls
+    b.extend([1, 0, 0, 0, 12, 0, 0]); // one instruction: return nothing
+    Cells {
+        root: [7; 32],
+        cells: vec![([7; 32], b)],
+    }
+}
+/// `Tx<Tx<...<i64>>>`, `depth` channels deep.
+fn nested(depth: usize) -> Vec<u8> {
+    [[8, 13].repeat(depth), vec![0]].concat()
+}
+/// Checks an app with less stack than the board has. An overflow aborts the whole test run.
+fn check_on_a_small_stack(c: Cells) -> Result<()> {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || check(&c))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn deeply_nested_types_are_refused_before_the_vm_sees_them() {
+    for (count, prefix) in [(1, vec![]), (2, vec![0])] {
+        // `prefix` is an i64 argument, which moves the nesting to an odd offset.
+        let at = |depth| image_with_args(count, &[prefix.clone(), nested(depth)].concat());
+        // At the limit the VM accepts the image, and only the entry signature is wrong.
+        assert_eq!(check_on_a_small_stack(at(32)), Err(Error::BadEntry));
+        for depth in [33, 1_000, 16_000] {
+            assert_eq!(check_on_a_small_stack(at(depth)), Err(Error::BadImage));
+        }
+        // Unfinished, and with a channel family that upstream only refuses on the way out.
+        let endless = [prefix.clone(), [8, 99].repeat(16_000)].concat();
+        assert_eq!(
+            check_on_a_small_stack(image_with_args(count, &endless)),
+            Err(Error::BadImage)
+        );
+    }
+}

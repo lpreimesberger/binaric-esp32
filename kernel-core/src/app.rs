@@ -25,6 +25,8 @@ const CAPS: [ResourceId; 4] = [
 /// The firmware runs apps in a `VmScratch<160, 1024>`.
 const MAX_REGS: u16 = 160;
 const FUEL: u64 = 100_000;
+/// Upstream's `MAX_TYPES`: no valid image nests channel types deeper than its type table holds.
+const MAX_NESTING: usize = 32;
 
 /// Where each cell sits in the arena, in manifest order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,12 +107,32 @@ impl<'a> App<'a> {
     }
 }
 
+/// Whether reading a type in `bytes` could recurse more than `MAX_NESTING` deep.
+///
+/// The VM decodes a typed channel as `08 <family> <message type>` and calls itself for the
+/// message type before it checks anything else, so 32 KB of `08 0D 08 0D ...` overflows the
+/// device's stack. That is the only recursion there whose depth is not already bounded by a
+/// table size. Depth d needs an 08 at d offsets two apart, wherever the type is, so looking for
+/// such a run finds every case without parsing. It can also refuse a harmless constant that
+/// repeats an 08 in every second byte more than 32 times; such an app is only not installed.
+fn nests_too_deep(bytes: &[u8]) -> bool {
+    let mut runs = [0; 2]; // the current run at even and at odd offsets
+    bytes.iter().enumerate().any(|(i, b)| {
+        let run = &mut runs[i % 2];
+        *run = if *b == 8 { *run + 1 } else { 0 };
+        *run > MAX_NESTING
+    })
+}
+
 fn image<'a>(arena: &'a [u8], layout: &Layout, m: &Manifest, i: usize) -> Result<XipImage<'a>> {
     let (at, len) = layout.spans[i];
     let bytes = arena
         .get(at as usize..)
         .and_then(|b| b.get(..len as usize))
         .ok_or(Error::Malformed)?;
+    if nests_too_deep(bytes) {
+        return Err(Error::BadImage);
+    }
     let image = XipImage::validate(bytes, EFFECTS).map_err(|e| match e {
         EmbedError::EffectPolicyDenied { .. } => Error::PolicyDenied,
         _ => Error::BadImage,
