@@ -21,6 +21,8 @@ pub struct SimFlash {
     pub fail_next: bool,
     /// Mutation number `n` reports success without effect, like a worn chip.
     pub drop_at: Option<usize>,
+    /// This many reads fail before the flash works again.
+    pub fail_reads: usize,
     pub bytes_read: usize,
     pub largest_read: usize,
 }
@@ -36,6 +38,7 @@ impl SimFlash {
             land: None,
             fail_next: false,
             drop_at: None,
+            fail_reads: 0,
             bytes_read: 0,
             largest_read: 0,
         }
@@ -45,6 +48,7 @@ impl SimFlash {
         self.cut_at = None;
         self.land = None;
         self.drop_at = None;
+        self.fail_reads = 0;
         self.mutations = 0;
     }
     fn at(off: u32) -> usize {
@@ -71,6 +75,10 @@ impl SimFlash {
 impl Flash for SimFlash {
     fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()> {
         if self.dead {
+            return Err(Error::Flash);
+        }
+        if self.fail_reads > 0 {
+            self.fail_reads -= 1;
             return Err(Error::Flash);
         }
         self.bytes_read += buf.len();

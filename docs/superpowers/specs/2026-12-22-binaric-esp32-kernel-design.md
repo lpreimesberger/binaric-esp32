@@ -177,6 +177,7 @@ leaves either the old or the new app complete.
 Execution uses the verified RAM copy, so flash cannot change underneath it. At every boot, the
 active manifest's signature (if claimed) and every cell hash are checked again. If that fails, the
 previous app is promoted as confirmed; if that fails too, the device idles.
+A flash read error is not such a failure: after a few retries the device idles and saves nothing.
 
 Claim, owner change and factory reset discard any pending manifest and partial upload. An owner
 change also drops the active or previous app if no key in the new set verifies it; if only the

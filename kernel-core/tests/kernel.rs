@@ -654,6 +654,69 @@ fn a_damaged_app_gives_way_to_the_previous_one_for_good() {
     assert_eq!(d.answer(), Some(1));
 }
 
+/// A read error says nothing about the app, so it must not cost the user the newer one.
+#[test]
+fn a_read_error_never_rolls_back() {
+    let mut d = Dev::running(1, 20);
+    d.push_counter(2, 21).unwrap();
+    d.k.confirm().unwrap();
+    for (errors, want) in [(1, Some(2)), (2, Some(2)), (usize::MAX, None)] {
+        let mutations = d.mutations();
+        d.flash.0.borrow_mut().fail_reads = errors;
+        assert_eq!(d.reloaded(), want, "{errors} errors");
+        assert_eq!(d.mutations(), mutations, "{errors} errors");
+    }
+    assert_eq!(d.k.last_error(), Some(Error::Flash));
+    assert_eq!(
+        (d.k.app_state(), d.k.ownership()),
+        (AppState::Idle, Ownership::Claimed)
+    );
+    d.flash.0.borrow_mut().fail_reads = 0;
+    assert_eq!(d.reloaded(), Some(2));
+    d.reset(false);
+    assert_eq!(
+        (d.answer(), d.k.app_state()),
+        (Some(2), AppState::Confirmed)
+    );
+}
+
+/// Nor may the previous app take over before it has been read in full.
+#[test]
+fn a_read_error_in_the_previous_app_saves_nothing() {
+    // The active app fails its signature check, which reads no flash.
+    let one = counter(1);
+    let good = one.manifest(Some(alice()), 20);
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    let mut d = crafted(&[&one], |s| {
+        s.set_owners([alice().pk].iter()).unwrap();
+        s.active.set(&bad).unwrap();
+        s.prev.set(&good).unwrap();
+    });
+    // Booting `d` promoted the previous app, so put the damaged state back and do it by hand.
+    let mut flash = d.snapshot();
+    let mut s = Box::new(State::new());
+    s.load(&mut flash, &mut vec![0; BANK]).unwrap();
+    s.active.set(&bad).unwrap();
+    s.prev.set(&good).unwrap();
+    s.save_both(&mut flash, &mut vec![0; BANK]).unwrap();
+    d.flash.0.borrow_mut().mem = flash.mem;
+    let config = Config {
+        target: BOARD,
+        device_id: DEVICE,
+    };
+    let mut k = Box::new(Kernel::new(d.flash.clone(), config));
+    k.boot(false, &mut 0).unwrap();
+    let mutations = d.mutations();
+    d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    assert_eq!(k.load(&mut d.arena), None);
+    assert_eq!(k.last_error(), Some(Error::Flash));
+    assert_eq!(d.mutations(), mutations);
+    d.flash.0.borrow_mut().fail_reads = 0;
+    assert!(k.load(&mut d.arena).is_some());
+    assert_eq!(k.app_state(), AppState::Confirmed);
+}
+
 #[test]
 fn with_both_apps_damaged_the_device_idles_and_recovers() {
     let mut d = Dev::running(1, 20);

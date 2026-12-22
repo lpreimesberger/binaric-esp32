@@ -14,6 +14,8 @@ const MAX_BOOTS: u8 = 3;
 /// How long an app must run without trouble before its earlier crashes are forgotten: far more
 /// than the 10 seconds that a factory reset needs.
 pub const HEALTHY_MS: u64 = 600_000;
+/// How often to read an app before a flash error counts.
+const READS: u8 = 3;
 
 pub struct Config {
     pub target: [u8; 8],
@@ -167,6 +169,9 @@ impl<F: Flash> Kernel<F> {
     }
 
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
+    ///
+    /// Only a bad signature, hash or image makes the previous app take over. A flash that cannot
+    /// be read proves nothing about the app, so the device idles and the next `load` tries again.
     pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout> {
         self.running = false;
         self.healthy_since = None;
@@ -179,7 +184,12 @@ impl<F: Flash> Kernel<F> {
                     self.running = true;
                     return Some(layout);
                 }
-                Err(e) => self.last_error = Some(e),
+                Err(e) => {
+                    self.last_error = Some(e);
+                    if e == Error::Flash {
+                        return None;
+                    }
+                }
             }
         }
         if self.state.prev.is_empty() {
@@ -470,7 +480,14 @@ fn read_checked(
     if !state.owners().is_empty() {
         m.verify(state.owners().iter())?;
     }
-    read_app(flash, &m, arena)
+    let mut r = Err(Error::Flash);
+    for _ in 0..READS {
+        r = read_app(flash, &m, arena);
+        if r != Err(Error::Flash) {
+            break;
+        }
+    }
+    r
 }
 
 /// Fills the arena from flash and checks everything about the app except who signed it.
