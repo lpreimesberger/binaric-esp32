@@ -7,6 +7,7 @@ mod support;
 use binaric::bundle::BundleKeyFile;
 use charm::commands::{self, Clock, Cx, Push};
 use charm::link::Link;
+use charm::output::Clean;
 use charm::pack::pack;
 use common::{Dev, Host, BOARD, DEVICE};
 use kernel_core::app::App;
@@ -276,7 +277,7 @@ impl Cable {
         let r = f(&mut Cx {
             link: &mut link,
             clock: &mut self.clone(),
-            out: &mut out,
+            out: Clean::new(&mut out),
         });
         let r = r.map_err(|e| format!("{e:#}"));
         (String::from_utf8(out).unwrap(), r)
@@ -292,11 +293,13 @@ impl Cable {
     }
     fn owners(&self, key: &BundleKeyFile, keys: &[&BundleKeyFile]) -> Said {
         let keys: Vec<_> = keys.iter().map(|k| public(k)).collect();
-        self.command(|cx| commands::owners(cx, key, &keys))
+        self.command(|cx| commands::owners(cx, commands::Device(DEVICE), key, &keys, false))
     }
     fn push_with(&self, bnr: &[u8], root: Option<&str>, f: impl FnOnce(&mut Push)) -> Said {
         let mut p = Push {
             app: pack(bnr, root, &[]).unwrap(),
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: None,
             save_manifest: None,
             raw_manifest: None,
@@ -560,10 +563,12 @@ fn a_failure_of_the_same_app_as_before_is_noticed() {
         let mut cx = Cx {
             link: &mut Arm(cx.link, c.clone()),
             clock: cx.clock,
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         let push = Push {
             app: pack(&four_cells(1), Some("root"), &[])?,
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
@@ -594,7 +599,160 @@ fn a_corrupt_device_says_so() {
     failed(c.claim(&[&key(1)]), &["corrupt"]);
 }
 
+// Devices that lie.
+
+/// A hostile device must not get a signature that is good for another one.
+#[test]
+fn owners_are_changed_only_on_the_device_the_user_named() {
+    let c = in_use();
+    let (keys, k) = ([public(&key(1)), public(&key(2))], key(1));
+    let mine = commands::parse_device("24:6F:28:01:02:03").unwrap();
+    assert_eq!(mine, commands::Device(DEVICE));
+    has(&c.status(), &["device: 246f28010203\n"]);
+    for other in [[9, 8, 7, 6, 5, 4, 0, 0], [0x24, 0x6f, 0x28, 1, 2, 3, 0, 1]] {
+        c.set(|b| b.s.identify(BOARD, other));
+        let said = c.command(|cx| commands::owners(cx, mine, &k, &keys, false));
+        failed(said, &["not 246f28010203", "nothing was signed"]);
+    }
+    assert_eq!(c.uploads(OWNERS), 0);
+    c.set(|b| b.s.identify(BOARD, DEVICE));
+    let id = |k: u8| format!("new owner: {}\n", &key(k).pubkey_hex[..16]);
+    let said = c.command(|cx| commands::owners(cx, mine, &k, &keys, false));
+    worked(said, &["device: 246f28010203\n", &id(1), &id(2)]);
+}
+
+#[test]
+fn an_app_is_signed_only_for_the_board_the_user_named() {
+    let c = in_use();
+    c.set(|b| b.s.identify(*b"other\x1b[2", DEVICE));
+    failed(
+        c.push(2, Some(&key(1))),
+        &["is a other\\u{1b}[2, not a fnk0104"],
+    );
+    assert_eq!(c.uploads(MANIFEST), 0);
+    // Even when told to, it is the user's word that is signed.
+    let said = c.push_with(&four_cells(2), Some("root"), |p| {
+        p.key = Some(key(1));
+        p.board = commands::Board(*b"other\x1b[2");
+    });
+    failed(said, &["another type of board"]);
+    // The terminal is safe from it.
+    let status = c.status();
+    assert!(!status.contains('\x1b'), "{status}");
+}
+
+#[test]
+fn a_device_far_ahead_of_the_clock_gets_no_signature() {
+    let claimed_at = |floor: u64| {
+        let mut d = Dev::blank();
+        let claim = common::claim(floor as u32, &[public(&key(1))]);
+        d.k.accept_claim(&claim, &mut d.crashes).unwrap();
+        Board::on(d)
+    };
+    // The clock moves on by up to a second before it is read.
+    let c = claimed_at(TODAY + 86_400 - 1);
+    c.push(1, Some(&key(1))).1.unwrap();
+    let c = claimed_at(TODAY + 86_400 + 100);
+    let need = ["2 day(s) ahead", "--allow-future-seq"];
+    failed(c.push(1, Some(&key(1))), &need);
+    failed(c.owners(&key(1), &[&key(2)]), &need);
+    assert_eq!((c.uploads(MANIFEST), c.uploads(OWNERS)), (0, 0));
+    let keys = [public(&key(2))];
+    let device = commands::Device(DEVICE);
+    let said = c.command(|cx| commands::owners(cx, device, &key(1), &keys, true));
+    worked(said, &["1 owner key(s)"]);
+}
+
+#[test]
+fn boards_and_devices_are_read_strictly() {
+    assert_eq!(commands::parse_board("fnk0104").unwrap().0, BOARD);
+    for bad in ["", "ninechars", "a b", "\u{e4}"] {
+        assert!(commands::parse_board(bad).is_err(), "{bad}");
+    }
+    for bad in [
+        "",
+        "246f2801020",
+        "246f280102030000",
+        "+46f28010203",
+        "\u{e4}46f280102",
+    ] {
+        assert!(commands::parse_device(bad).is_err(), "{bad}");
+    }
+}
+
+/// Text from a bundle may not reach the terminal as anything but text.
+#[test]
+fn names_from_a_bundle_cannot_forge_output() {
+    let c = blank();
+    let (out, r) = c.push_with(&trap(), None, |p| {
+        let root = p.app.root;
+        p.app
+            .names
+            .insert(root, "x\nconfirmed: the app runs\x1b[1A".into());
+    });
+    r.unwrap_err();
+    has(&out, &["x\\nconfirmed: the app runs\\u{1b}[1A"]);
+    assert!(
+        !out.contains("\nconfirmed") && !out.contains('\x1b'),
+        "{out}"
+    );
+}
+
 // Flash that fails.
+
+fn unreadable_state(b: &mut Board) {
+    b.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    b.d.reset(false);
+    b.d.flash.0.borrow_mut().fail_reads = 0;
+}
+
+/// A factory reset would destroy what a restart brings back.
+#[test]
+fn a_state_that_could_not_be_read_calls_for_a_restart() {
+    let c = in_use();
+    c.set(unreadable_state);
+    has(&c.status(), &["state: corrupt\n", "Restart it first"]);
+    let refused = |said: Said| {
+        let e = said.1.unwrap_err();
+        has(&e.to_lowercase(), &["restart it"]);
+        assert!(!e.contains("only a factory reset"), "{e}");
+    };
+    refused(c.push(2, Some(&key(1))));
+    refused(c.owners(&key(1), &[&key(2)]));
+    refused(c.claim(&[&key(1)]));
+    assert_eq!((c.uploads(MANIFEST), c.uploads(OWNERS)), (0, 0));
+    let (out, _) = c.command(commands::reset);
+    assert!(
+        out.find("Restart it first") < out.find("Hold BOOT"),
+        "{out}"
+    );
+    c.set(|b| b.d.reset(false));
+    has(&c.status(), &["state: claimed\n", "app: confirmed "]);
+}
+
+/// Neither "changed" nor "not changed" is known then.
+#[test]
+fn a_state_lost_in_the_middle_of_a_change_is_unknown() {
+    let unknown = ["not known whether", "Restart it"];
+    let c = in_use();
+    let p = two(Some(key(1)));
+    c.fault(COMMIT, 0, Fault::LoseReply);
+    let said = after(&c, COMMIT, unreadable_state, |cx| commands::push(cx, &p));
+    failed(said, &unknown);
+
+    let c = in_use();
+    c.fault(END, 0, Fault::LoseReply);
+    let (keys, device) = ([public(&key(2))], commands::Device(DEVICE));
+    let said = after(&c, END, unreadable_state, |cx| {
+        commands::owners(cx, device, &key(1), &keys, false)
+    });
+    failed(said, &unknown);
+
+    let c = blank();
+    let keys = [public(&key(1))];
+    let said = after(&c, END, unreadable_state, |cx| commands::claim(cx, &keys));
+    failed(said, &unknown);
+}
 
 /// Runs a command, and `f` on the board after the first reply to a request of type `kind`.
 fn after(
@@ -619,7 +777,7 @@ fn after(
         command(&mut Cx {
             link: &mut Hook(cx.link, c.clone(), kind, Some(f)),
             clock: cx.clock,
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         })
     })
 }
@@ -632,6 +790,8 @@ fn unreadable(b: &mut Board) {
 fn two(key: Option<BundleKeyFile>) -> Push {
     Push {
         app: pack(&four_cells(2), Some("root"), &[]).unwrap(),
+        board: commands::Board(BOARD),
+        allow_future_seq: false,
         key,
         save_manifest: None,
         raw_manifest: None,
@@ -667,7 +827,7 @@ fn an_app_that_cannot_be_read_is_not_called_removed() {
     let c = in_use();
     let keys = [public(&key(1)), public(&key(2))];
     let (out, r) = after(&c, END, unreadable, |cx| {
-        commands::owners(cx, &key(1), &keys)
+        commands::owners(cx, commands::Device(DEVICE), &key(1), &keys, false)
     });
     r.unwrap();
     has(
@@ -711,10 +871,20 @@ fn a_failed_reset_is_noticed_and_can_be_repeated() {
 #[test]
 fn sequence_numbers_follow_the_clock_and_the_floor() {
     let c = in_use();
-    // A second PC whose clock is behind still gets through.
+    // A second PC whose clock is a little behind still gets through.
+    c.set(|b| b.unix = TODAY - 80_000);
+    let floor = c.floor();
+    c.push(1, Some(&key(1))).1.unwrap();
+    assert_eq!(c.floor(), floor + 1);
+    // One that is far behind has to say so.
     c.set(|b| b.unix = 1000);
     let floor = c.floor();
     let said = c.push(2, Some(&key(1)));
+    failed(said, &["day(s) ahead", "clock", "--allow-future-seq"]);
+    let said = c.push_with(&four_cells(2), Some("root"), |p| {
+        p.key = Some(key(1));
+        p.allow_future_seq = true;
+    });
     worked(said, &["warning: this PC's clock is before 2026"]);
     assert_eq!(c.floor(), floor + 1);
     // Later the clock leads again.
@@ -822,6 +992,8 @@ fn a_device_that_falls_silent_after_a_commit_is_reported_as_unknown() {
     let app = pack(&four_cells(2), Some("root"), &[]).unwrap();
     let push = Push {
         app,
+        board: commands::Board(BOARD),
+        allow_future_seq: false,
         key: Some(key(1)),
         save_manifest: None,
         raw_manifest: None,
@@ -842,7 +1014,7 @@ fn a_device_that_falls_silent_after_a_commit_is_reported_as_unknown() {
         let mut cx = Cx {
             link: &mut link,
             clock: cx.clock,
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         commands::push(&mut cx, &push)
     });
@@ -934,10 +1106,12 @@ fn an_app_still_on_trial_is_not_called_confirmed() {
         let mut cx = Cx {
             link: cx.link,
             clock: &mut Slow(cx.clock, c.clone()),
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         let push = Push {
             app: pack(&four_cells(2), Some("root"), &[])?,
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
@@ -978,6 +1152,7 @@ fn the_program_prints_the_status_and_fails_on_a_refusal() {
             run(&["status"]),
             run(&["push", &app]),
             run(&["push", "missing.bnr"]),
+            run(&["owners", "--key", "k", "--owner", "o"]),
         ]
     });
     let device = in_use();
@@ -991,11 +1166,13 @@ fn the_program_prints_the_status_and_fails_on_a_refusal() {
         }
     }
     std::fs::remove_file(&file).unwrap();
-    let [status, push, missing] = programs.join().unwrap();
+    let [status, push, missing, owners] = programs.join().unwrap();
     assert_eq!(status.0, Some(0), "{}", status.2);
     has(&status.1, &["state: claimed\n", "app: confirmed "]);
     assert_eq!(push.0, Some(1), "{}", push.1);
     has(&push.2, &["error: refused by the device", "--key"]);
     assert_eq!(missing.0, Some(1));
     has(&missing.2, &["cannot read missing.bnr"]);
+    assert_eq!(owners.0, Some(2));
+    has(&owners.2, &["--device"]);
 }

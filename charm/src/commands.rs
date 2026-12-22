@@ -4,6 +4,7 @@
 //! repeated, but after a commit, claim or owner change the device's status decides what is said.
 
 use crate::link::{LostReply, Transport};
+use crate::output::Clean;
 use crate::pack::{check_owners, short, sign, sign_change, Package};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use binaric::bundle::BundleKeyFile;
@@ -28,7 +29,7 @@ pub trait Clock {
 pub struct Cx<'a> {
     pub link: &'a mut dyn Transport,
     pub clock: &'a mut dyn Clock,
-    pub out: &'a mut dyn Write,
+    pub out: Clean<&'a mut dyn Write>,
 }
 
 const TRIES: usize = 3;
@@ -39,6 +40,51 @@ const CLAIM_WAIT: Duration = Duration::from_secs(35);
 const TRIAL_WAIT: Duration = Duration::from_secs(15);
 const RESET_WAIT: Duration = Duration::from_secs(600);
 const YEAR_2026: u64 = 1_767_225_600;
+/// How far ahead of this PC's clock a sequence number may be without being asked for.
+const MAX_AHEAD: u64 = 86_400;
+
+/// A type of board, padded with zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Board(pub [u8; 8]);
+/// The MAC of one device, then two zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Device(pub [u8; 8]);
+
+pub fn parse_board(s: &str) -> Result<Board> {
+    let ok = (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic());
+    ensure!(ok, "a board name is 1 to 8 ASCII characters");
+    let mut b = [0; 8];
+    b[..s.len()].copy_from_slice(s.as_bytes());
+    Ok(Board(b))
+}
+/// 12 hex digits, with or without colons.
+pub fn parse_device(s: &str) -> Result<Device> {
+    let digits = s.replace(':', "");
+    let ok = digits.len() == 12 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    ensure!(
+        ok,
+        "a device id is 12 hex digits, as `charm status` prints it"
+    );
+    let n = u64::from_str_radix(&digits, 16)?;
+    Ok(Device((n << 16).to_be_bytes()))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+impl std::fmt::Display for Board {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = String::from_utf8_lossy(&self.0);
+        write!(f, "{}", s.trim_end_matches('\0').escape_debug())
+    }
+}
+impl std::fmt::Display for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // The zeros are left out, but anything else there must show.
+        let n = if self.0[6..] == [0; 2] { 6 } else { 8 };
+        f.write_str(&hex(&self.0[..n]))
+    }
+}
 
 /// Why a request did not work.
 #[derive(Debug)]
@@ -94,7 +140,7 @@ fn reason(code: u8) -> String {
         Error::BadImage => "a cell is not a valid program for this device",
         Error::PolicyDenied => "the app uses hardware or effects that are not allowed",
         Error::BadEntry => "the root does not have the signature of an app",
-        Error::Flash => "its flash memory failed",
+        Error::Flash => "its flash memory failed; restart it and try again",
         Error::BadRequest => "it did not understand the request",
         Error::AwaitingPresence => "a claim is waiting for the BOOT button; try again later",
         Error::AppFailed => "the app failed",
@@ -167,6 +213,34 @@ fn last_error(s: &Status) -> String {
     s.last_error
         .map_or("none".into(), |e| format!("{e:?}: {}", reason(e as u8)))
 }
+/// The device is locked, but perhaps only until it is restarted. After a restart the same device
+/// may report real corruption.
+fn unreadable(s: &Status) -> bool {
+    s.ownership == Ownership::Corrupt && s.last_error == Some(Error::Flash)
+}
+const RESTART: &str = "the device could not read its state from flash. Restart it first: its \
+                       owners and its app may still be there, and a factory reset would remove them";
+
+/// Signs and sends nothing to a device that is locked anyway.
+fn unlocked(s: &Status) -> Result<()> {
+    ensure!(!unreadable(s), RESTART);
+    ensure!(
+        s.ownership != Ownership::Corrupt,
+        "refused: {}",
+        reason(Error::Corrupt as u8)
+    );
+    Ok(())
+}
+/// For when a change was tried and only the status can tell what came of it.
+fn readable(s: &Status, change: &str) -> Result<()> {
+    ensure!(
+        !unreadable(s),
+        "it is not known whether {change}: the device can no longer read its state. Restart it, \
+         then run `charm status`"
+    );
+    Ok(())
+}
+
 /// The device in one line, for messages.
 fn now(s: &Status) -> String {
     format!(
@@ -206,23 +280,31 @@ fn usable(seq: u32) -> Result<u32> {
     );
     Ok(seq)
 }
-fn next_seq(cx: &mut Cx, floor: u32) -> Result<u32> {
-    usable(unix_seconds(cx)?.max(floor.saturating_add(1)))
+/// A device can claim any floor. Signing far ahead of the clock for one that lies, or that was
+/// pushed to from a PC with a wrong clock, gives away a signature that locks other boards out.
+fn next_seq(cx: &mut Cx, floor: u32, allow_future: bool) -> Result<u32> {
+    let unix = unix_seconds(cx)?;
+    let seq = usable(unix.max(floor.saturating_add(1)))?;
+    let ahead = u64::from(seq - unix);
+    ensure!(
+        allow_future || ahead <= MAX_AHEAD,
+        "the device asks for a sequence number {} day(s) ahead of this PC's clock. Check the clock. \
+         If it is right, the device is lying or was pushed to from a PC whose clock was wrong; see \
+         --allow-future-seq in `charm push --help`",
+        ahead.div_ceil(MAX_AHEAD)
+    );
+    Ok(seq)
 }
 
 // Commands.
 
 pub fn status(cx: &mut Cx) -> Result<()> {
     let s = query(cx.link)?;
-    let board = String::from_utf8_lossy(&s.board);
-    let board = board.trim_end_matches('\0').escape_debug();
-    let id: String = s.device_id.iter().map(|b| format!("{b:02x}")).collect();
     writeln!(cx.out, "state: {}", state(&s))?;
-    writeln!(cx.out, "board: {board}")?;
-    writeln!(cx.out, "device: {id}")?;
+    writeln!(cx.out, "board: {}", Board(s.board))?;
+    writeln!(cx.out, "device: {}", Device(s.device_id))?;
     for id in s.owners() {
-        let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-        writeln!(cx.out, "owner: {id}")?;
+        writeln!(cx.out, "owner: {}", hex(id))?;
     }
     writeln!(cx.out, "sequence: {}", s.seq_floor)?;
     let app = match s.app {
@@ -239,6 +321,9 @@ pub fn status(cx: &mut Cx) -> Result<()> {
     };
     writeln!(cx.out, "claim: {claim}")?;
     writeln!(cx.out, "last error: {}", last_error(&s))?;
+    if unreadable(&s) {
+        warn(cx, RESTART)?;
+    }
     Ok(())
 }
 
@@ -298,6 +383,7 @@ pub fn claim(cx: &mut Cx, keys: &[OwnerKey]) -> Result<()> {
             writeln!(cx.out, "claimed, with {} owner key(s)", keys.len())?;
             return Ok(());
         }
+        readable(&s, "the claim was accepted")?;
         match s.claim {
             ClaimProgress::Waiting if !late => {}
             ClaimProgress::Waiting | ClaimProgress::TimedOut => {
@@ -313,11 +399,29 @@ pub fn claim(cx: &mut Cx, keys: &[OwnerKey]) -> Result<()> {
     }
 }
 
-pub fn owners(cx: &mut Cx, key: &BundleKeyFile, keys: &[OwnerKey]) -> Result<()> {
+/// `device` comes from the user, because the device on the port could give the id of another one
+/// and pass the signed change on to it.
+pub fn owners(
+    cx: &mut Cx,
+    device: Device,
+    key: &BundleKeyFile,
+    keys: &[OwnerKey],
+    allow_future_seq: bool,
+) -> Result<()> {
     check_owners(keys)?;
     let before = query(cx.link)?;
-    let seq = next_seq(cx, before.seq_floor)?;
-    let bytes = sign_change(key, before.device_id, seq, keys)?;
+    ensure!(
+        before.device_id == device.0,
+        "this is device {}, not {device}; nothing was signed",
+        Device(before.device_id)
+    );
+    unlocked(&before)?;
+    let seq = next_seq(cx, before.seq_floor, allow_future_seq)?;
+    writeln!(cx.out, "device: {device}")?;
+    for k in keys {
+        writeln!(cx.out, "new owner: {}", hex(&key_id(k)))?;
+    }
+    let bytes = sign_change(key, device.0, seq, keys)?;
     send(cx.link, OWNERS, &bytes)?;
     let r = ask(cx.link, END, b"");
     if let Err(e) = r {
@@ -328,6 +432,7 @@ pub fn owners(cx: &mut Cx, key: &BundleKeyFile, keys: &[OwnerKey]) -> Result<()>
         let s = query(cx.link).map_err(anyhow::Error::from).context(
             "it is not known whether the owners were changed; run `charm status` to see",
         )?;
+        readable(&s, "the owners were changed")?;
         ensure!(
             holds(&s, keys, seq),
             "the owners were not changed: {}. {}",
@@ -361,6 +466,9 @@ pub fn owners(cx: &mut Cx, key: &BundleKeyFile, keys: &[OwnerKey]) -> Result<()>
 
 pub fn reset(cx: &mut Cx) -> Result<()> {
     let s = query(cx.link)?;
+    if unreadable(&s) {
+        warn(cx, RESTART)?;
+    }
     writeln!(
         cx.out,
         "Hold BOOT for 10 seconds, until the countdown on the screen ends. This removes the \
@@ -409,6 +517,8 @@ pub fn reset(cx: &mut Cx) -> Result<()> {
 
 pub struct Push {
     pub app: Package,
+    pub board: Board,
+    pub allow_future_seq: bool,
     pub key: Option<BundleKeyFile>,
     /// Keep a copy of the manifest here.
     pub save_manifest: Option<PathBuf>,
@@ -418,11 +528,18 @@ pub struct Push {
 
 pub fn push(cx: &mut Cx, p: &Push) -> Result<()> {
     let before = query(cx.link)?;
+    ensure!(
+        before.board == p.board.0,
+        "this board is a {}, not a {} (see --board); nothing was signed",
+        Board(before.board),
+        p.board
+    );
+    unlocked(&before)?;
     let manifest = match &p.raw_manifest {
         Some(m) => m.clone(),
         None => {
-            let seq = next_seq(cx, before.seq_floor)?;
-            sign(&p.app, p.key.as_ref(), before.board, seq)?
+            let seq = next_seq(cx, before.seq_floor, p.allow_future_seq)?;
+            sign(&p.app, p.key.as_ref(), p.board.0, seq)?
         }
     };
     let m = Manifest::parse(&manifest).map_err(|_| anyhow!("the manifest is malformed"))?;
@@ -497,6 +614,7 @@ fn commit(cx: &mut Cx, before: &Status, m: &Manifest) -> Result<()> {
     let s = query(cx.link)
         .map_err(anyhow::Error::from)
         .context("it is not known whether the app was installed; run `charm status` to see")?;
+    readable(&s, "the app was installed")?;
     ensure!(
         s.ownership != Ownership::Unclaimed || s.app != AppState::Idle || !stored_app_failed(&s),
         "it is not known whether the app was installed: the device runs none after a storage error. Restart \

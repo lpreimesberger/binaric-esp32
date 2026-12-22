@@ -1,5 +1,6 @@
 //! Requests and replies over the serial port.
 
+use crate::output::Clean;
 use anyhow::{anyhow, bail, Context, Result};
 use kernel_core::proto::{encode_frame, find_frame, MAX_FRAME, REPLY};
 use serialport::{ClearBuffer, SerialPort, SerialPortInfo, SerialPortType};
@@ -32,7 +33,7 @@ pub struct Link<S> {
     /// Received and not yet looked at, or possibly the start of a frame.
     buf: Vec<u8>,
     /// Where the device's log text goes.
-    log: Option<Box<dyn Write>>,
+    log: Option<Clean<Box<dyn Write>>>,
 }
 
 impl<S: Read + Write> Link<S> {
@@ -43,7 +44,7 @@ impl<S: Read + Write> Link<S> {
             // Not always the same, so that a late reply to an earlier run is not taken for ours.
             id: std::process::id() as u8,
             buf: vec![],
-            log,
+            log: log.map(Clean::new),
         }
     }
 
@@ -271,14 +272,14 @@ mod tests {
     fn a_reply_is_found_among_log_text() {
         let (r, log) = ask(
             &[
-                |_| b"tick 1\n".to_vec(),
+                |_| b"tick 1\x1b[2J\n".to_vec(),
                 |id| [b"tick 2\n", &frame(0x81, id, b"yes")[..5]].concat(),
                 |id| [&frame(0x81, id, b"yes")[5..], b"later"].concat(),
             ],
             LONG,
         );
         assert_eq!(r.unwrap(), b"yes");
-        assert_eq!(log, b"tick 1\ntick 2\n");
+        assert_eq!(log, b"tick 1\\u{1b}[2J\ntick 2\n");
     }
 
     #[test]

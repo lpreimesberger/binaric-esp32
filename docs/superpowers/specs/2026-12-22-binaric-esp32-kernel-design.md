@@ -112,7 +112,9 @@ The device keeps `seq_floor`. A signed manifest or owner change needs `seq > seq
 raises the floor when accepted. `charm` uses `max(unix seconds, floor + 1)`, so any PC with an
 owner key can push. A claim sets the floor to its `min_seq` (the PC's current time), so
 manifests signed before a factory reset cannot be replayed after it. Rolling back to the
-previous app never lowers the floor. An unclaimed device ignores sequence numbers.
+previous app never lowers the floor. `charm` refuses to sign a number more than one day ahead of
+the PC's clock unless told to with `--allow-future-seq`, because the floor is only the device's
+word: a hostile one could collect a signature that locks the owner's other boards out. An unclaimed device ignores sequence numbers.
 
 Manifests bind to a board type, not to one device, so one signed push can serve a fleet. The
 accepted consequence: someone holding a copy of an owner-signed manifest can install it on
@@ -269,13 +271,21 @@ corrupt), claim progress (none, waiting, accepted or timed out), owner count and
 ```text
 charm status  [--port P]
 charm claim   --owner a.bpub.json [--owner b.bpub.json]... [--port P]
-charm push    app.bnr [--root NAME] [--key owner.bkey.json] [--trust author.bpub.json]... [--port P]
-charm owners  --key current.bkey.json --owner a.bpub.json... [--port P]
+charm push    app.bnr [--root NAME] [--key owner.bkey.json] [--trust author.bpub.json]...
+              [--board fnk0104] [--allow-future-seq] [--port P]
+charm owners  --device MAC --key current.bkey.json --owner a.bpub.json...
+              [--allow-future-seq] [--port P]
 charm reset   [--port P]
 ```
 
 - `push` without `--key` works only on an unclaimed device.
 - `push` prints each cell as `sent` or `kept`, and the byte totals.
+- What the device says about itself is not trusted. `push` signs for `--board` (default `fnk0104`)
+  and `owners` for `--device` (the 12 hex digits `status` prints), and both refuse if the device
+  reports another. `owners` prints the device id and the key ids of the new set.
+- Everything printed, log text and errors included, passes one filter that escapes control,
+  bidirectional and other non-printable characters except newline and tab.
+- If the device could not read its state (§5.1), `charm` advises a restart, not a factory reset.
 - `reset` prints the button instructions and waits until the device reports unclaimed.
 - Key files are the existing `binaric bundle keygen` format. Secret keys never go to the device.
 - Exit code is nonzero on any refusal, with the device's reason.

@@ -52,6 +52,7 @@ charm/src/
   main.rs                  arguments, exit codes
   pack.rs                  bundle -> cells -> signed manifest
   link.rs                  serial port, framing, retries
+  output.rs                the filter for everything printed
   commands.rs              status, claim, push, owners, reset
 charm/tests/loopback.rs    charm against kernel-core in-process
 firmware/                  standalone crate, channel "esp"
@@ -1298,7 +1299,7 @@ only**: use `--target-app-partition ota_0`, and `tools/install.sh --kernel-only`
   5. Push with the stranger key, push unsigned, and replay an old manifest (`charm push` gets hidden `--save-manifest` and `--raw-manifest` options for this in Task 7): refused, and the app keeps running.
   6. Push `trap`: it rolls back to `v2`.
   7. Unplug during a push, three times at different points: the old or the new app runs.
-  8. Rotate owners using the backup key.
+  8. Rotate owners using the backup key, with `--device` from `charm status`.
   9. The user holds BOOT for 10 seconds: unclaimed, and the app is gone.
 - [ ] **Step 5: Soak** for 10 minutes in the background with an app running and a `STATUS` every 5 seconds: no resets, no lost replies.
 - [ ] **Step 6: Document.** `README.md`: what it is, build, flash, claim, push, recovery, and the threat model in plain words, including that v1 does not stop someone holding the board. Copy the measured numbers. Commit `docs: usage and acceptance results`.

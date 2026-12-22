@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use binaric::bundle::{load_key_file, load_pubkey_file, TrustedPubKey};
 use charm::commands::{self, Clock, Cx, Push};
+use charm::output::{report, Clean};
 use charm::{link, pack};
 use clap::{Args, Parser, Subcommand};
 use kernel_core::sig::OwnerKey;
@@ -33,17 +34,33 @@ enum Command {
     },
     /// Install an app, sending only the cells the device lacks.
     Push(PushArgs),
-    /// Replace all owner keys.
+    /// Replace all owner keys of one device.
     Owners {
+        /// The device, as `charm status` prints it. Compare it with a source you trust: the
+        /// signed change is good for exactly this device.
+        #[arg(long, value_parser = commands::parse_device)]
+        device: commands::Device,
         /// Secret key file (.bkey.json) of a current owner.
         #[arg(long)]
         key: PathBuf,
         /// Public key file (.bpub.json) of a new owner.
         #[arg(long = "owner", required = true)]
         owners: Vec<PathBuf>,
+        #[command(flatten)]
+        seq: SeqArgs,
     },
     /// Explain how to remove the owners and the app, and wait for it.
     Reset,
+}
+
+#[derive(Args)]
+struct SeqArgs {
+    /// Sign a sequence number more than a day ahead of this PC's clock, if the device asks for one.
+    /// Every later push to it then needs this too, until the clock has caught up. Anyone who gets
+    /// hold of the signature can put another of your boards into the same state, so use it only if
+    /// you know why the device is ahead, for example after a push from a PC with a wrong clock.
+    #[arg(long)]
+    allow_future_seq: bool,
 }
 
 #[derive(Args)]
@@ -55,6 +72,11 @@ struct PushArgs {
     /// Secret key file (.bkey.json) of an owner. Not needed on an unclaimed device.
     #[arg(long)]
     key: Option<PathBuf>,
+    /// The type of board to install on and sign for.
+    #[arg(long, default_value = "fnk0104", value_parser = commands::parse_board)]
+    board: commands::Board,
+    #[command(flatten)]
+    seq: SeqArgs,
     /// Public key file (.bpub.json) of an author who must have signed the bundle.
     #[arg(long)]
     trust: Vec<PathBuf>,
@@ -104,15 +126,22 @@ fn run(cli: Cli) -> Result<()> {
             let keys = owner_keys(&owners)?;
             Box::new(move |cx| commands::claim(cx, &keys))
         }
-        Command::Owners { key, owners } => {
+        Command::Owners {
+            device,
+            key,
+            owners,
+            seq,
+        } => {
             let key = load_key_file(&key)?;
             let keys = owner_keys(&owners)?;
-            Box::new(move |cx| commands::owners(cx, &key, &keys))
+            Box::new(move |cx| commands::owners(cx, device, &key, &keys, seq.allow_future_seq))
         }
         Command::Push(a) => {
             let trust: Vec<_> = a.trust.iter().map(|p| trusted(p)).collect::<Result<_>>()?;
             let push = Push {
                 app: pack::pack(&read(&a.bundle)?, a.root.as_deref(), &trust)?,
+                board: a.board,
+                allow_future_seq: a.seq.allow_future_seq,
                 key: a.key.as_deref().map(load_key_file).transpose()?,
                 save_manifest: a.save_manifest,
                 raw_manifest: a.raw_manifest.as_deref().map(read).transpose()?,
@@ -124,7 +153,7 @@ fn run(cli: Cli) -> Result<()> {
     job(&mut Cx {
         link: &mut link,
         clock: &mut SystemClock(Instant::now()),
-        out: &mut std::io::stdout(),
+        out: Clean::new(&mut std::io::stdout()),
     })
 }
 
@@ -132,7 +161,7 @@ fn main() -> std::process::ExitCode {
     match run(Cli::parse()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            report(&e, std::io::stderr());
             std::process::ExitCode::FAILURE
         }
     }
