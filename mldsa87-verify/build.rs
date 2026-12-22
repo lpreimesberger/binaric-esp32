@@ -6,6 +6,14 @@ use std::{env, process};
 fn main() {
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-changed=freestanding");
+    let target = env::var("TARGET").unwrap();
+    // cc reports only the variables it reads, and it reads none for a compiler set here.
+    for tool in ["CC", "AR"] {
+        for name in overrides(tool, &target) {
+            println!("cargo:rerun-if-env-changed={name}");
+        }
+    }
+    println!("cargo:rerun-if-env-changed=PATH");
     let mut cc = cc::Build::new();
     cc.file("csrc/mldsa/mldsa_native.c")
         .include("csrc/mldsa")
@@ -19,7 +27,6 @@ fn main() {
         .std("c99")
         .warnings(false);
 
-    let target = env::var("TARGET").unwrap();
     let bare_metal = target
         .strip_suffix("-none-elf")
         .and_then(|t| t.split_once('-'));
@@ -68,9 +75,14 @@ fn main() {
     cc.compile("mldsa87_verify");
 }
 
-/// Whether the user chose this tool, in one of the variables that cc reads for a target.
+/// Whether the user chose this tool.
 fn overridden(tool: &str, target: &str) -> bool {
-    [target.to_string(), target.replace('-', "_")]
+    overrides(tool, target)
         .iter()
-        .any(|t| env::var_os(format!("{tool}_{t}")).is_some())
+        .any(|name| env::var_os(name).is_some())
+}
+
+/// The variables in which cc looks for a tool for `target`.
+fn overrides(tool: &str, target: &str) -> [String; 2] {
+    [target.to_string(), target.replace('-', "_")].map(|t| format!("{tool}_{t}"))
 }
