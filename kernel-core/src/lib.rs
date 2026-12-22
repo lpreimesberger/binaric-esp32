@@ -3,7 +3,9 @@
 
 pub mod flash;
 pub mod manifest;
+pub mod owners;
 pub mod sig;
+pub mod state;
 
 /// Also the wire result codes (§9); 0 is success. Never renumber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
