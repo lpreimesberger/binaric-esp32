@@ -7,6 +7,7 @@ pub mod flash;
 pub mod kernel;
 pub mod manifest;
 pub mod owners;
+pub mod proto;
 pub mod sig;
 pub mod state;
 
