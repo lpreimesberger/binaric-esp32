@@ -1,0 +1,3 @@
+# SHA256SUMS holds hashes of these files: never convert their line endings.
+csrc/** -text
+tests/vectors/** -text

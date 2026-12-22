@@ -323,10 +323,12 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
   `bnr_cells`. `tools/install.sh --kernel-only` updates the kernel and preserves the state.
 
 RAM: one 64 KiB cell buffer, one 32 KiB upload buffer, one 32 KiB state-bank buffer, about 30 KiB
-of state and pending manifest, 32 KiB of audio ring, and about 34 KiB of parsed images. The
-ML-DSA-87 check alone needs at least 94 KiB of stack, on top of the images. The build must
-therefore leave at least 160 KiB for the stack, which means placing the cell buffer in the S3's
-reclaimed bootloader RAM (about 72 KiB). The real peak is measured on the board. No PSRAM is used.
+of state and pending manifest, and 32 KiB of audio ring. The parsed images (34 KB) are on the
+stack. The deepest use of the stack is checking a new app's images, about 88 KB, because two sets
+of them exist for a moment. An ML-DSA-87 check needs 15 KB, and a tick 11 KB plus the drivers, both
+on top of the running app's images. The build must leave at least 128 KiB for the stack. The cell
+buffer goes in the S3's reclaimed bootloader RAM (about 72 KiB): in main RAM it would leave the
+stack less than that. The real peak is measured on the board. No PSRAM is used.
 
 ## 13. Done means
 

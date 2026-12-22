@@ -6,7 +6,7 @@
 
 **Architecture:** `kernel-core` holds every security decision as hardware-free `no_std` code, tested on the PC against simulated flash with power cuts. `firmware` adapts it to the ESP32-S3 and reuses the existing Binaric drivers. `charm` is the PC tool, sharing `kernel-core`'s formats so both ends use one codec.
 
-**Tech Stack:** Rust; `binaric-embed`, `binaric`, `binaric-crypto-rt` (pinned git); `blake3`, `fips204`; `esp-hal` 1.2, `esp-storage` 0.10; `serialport` 4; `espflash` 4.7.
+**Tech Stack:** Rust; `binaric-embed`, `binaric`, `binaric-crypto-rt` (pinned git); `blake3`, `mldsa87-verify` (vendored mldsa-native; `fips204` in tests only); `esp-hal` 1.2, `esp-storage` 0.10; `serialport` 4; `espflash` 4.7.
 
 **Spec:** `docs/superpowers/specs/2026-12-22-binaric-esp32-kernel-design.md`. Section numbers (§) below refer to it. The spec wins if the two disagree.
 
@@ -26,15 +26,16 @@
 
 - `compile_to_bytecode(prog).to_exec_bytes()` works per bundle object, and `vm_exec` with `SliceResolver` runs a call between two such cells.
 - `mldsa87_sign(seckey, msg, ctx)` verifies with `fips204` under our own context, and fails under `BOTA_CTX`.
-- `esp-storage`, `blake3` (`pure`) and `fips204` build together for `xtensa-esp32s3-none-elf`.
+- `esp-storage` and `blake3` (`pure`) build together for `xtensa-esp32s3-none-elf`, and so does `mldsa87-verify`.
 - `espflash` accepts the partition table in Task 9.
 - `XipImage` is about 2.1 KB (measured on a 64-bit PC), `VmScratch<160, 1024>` about 6.5 KB.
 
 ## File structure
 
 ```text
-Cargo.toml                 workspace: kernel-core, charm (firmware excluded: other toolchain)
+Cargo.toml                 workspace: kernel-core, charm, mldsa87-verify (firmware excluded: other toolchain)
 .gitignore
+mldsa87-verify/            ML-DSA-87 verification in 15 KB of stack, from vendored C
 kernel-core/src/
   lib.rs                   module list, Error
   flash.rs                 Flash trait, partition constants
@@ -62,6 +63,8 @@ firmware/                  standalone crate, channel "esp"
   src/flash.rs             Flash over esp-storage
   src/usb.rs               non-blocking frame I/O
   src/ui.rs                claim prompt, reset countdown, idle screen
+tools/stack.py             worst-case stack of functions in a firmware image
+tools/emulator/run.sh      self-test, push and restart on an emulated ESP32-S3, no board needed
 tools/install.sh           backup and first install; --kernel-only for later
 examples/                  demo apps for the acceptance run
 ```
@@ -1214,7 +1217,7 @@ Run: `timeout 110 cargo test --workspace && timeout 110 cargo clippy --workspace
 - [ ] **Step 5: Run loop**
 
 ```text
-init board; enable the 10 s watchdog; kernel.boot()
+init board; enable the 10 s watchdog; self_test(), and stop here if it fails; kernel.boot()
     # boot gets the reset reason and the RTC-memory crash counter; set that to 0 at power-on
 loop:                                      # one app lifetime
     layout = kernel.load(arena)            # None -> idle screen
@@ -1247,13 +1250,33 @@ tick 0 afterwards so it can redraw. Erasing all cell slots takes longer than the
 `factory_reset` needs a feed: give the flash adapter a hook that feeds it after every erase
 and every `alive()`: a reset also reads all the slots twice.
 
-Memory: `fips204` keeps at least 94 KiB on the stack during an ML-DSA-87 check, and the images
-(about 34 KB) are on the stack at the same time. So:
-  - put the arena in an uninitialized `#[esp_hal::ram(reclaimed)]` static (73,744 bytes on the S3);
+Memory. Worst cases on the device, from `tools/stack.py` (opt-level `s`, fat LTO) and confirmed with
+a painted stack in Espressif's emulator:
+
+| Bytes | What |
+|---|---|
+| 34,320 | `App`, the images: in the run loop's frame while an app runs (33.5 KiB) |
+| 87,856 | `Kernel::load` (`commit` is 87,808): `App::validate` holds a second `App` |
+| 87,056 | `App::validate` called from the run loop, including the caller's `App` |
+| 17,920 | `Session::handle`, on top of the running `App`; 14,784 of it is the ML-DSA-87 check |
+| 11,120 | `App::tick`, on top of the `App`, without the drivers it calls |
+
+The stack needs 88 KB for the deepest of these, about 14 KB for the VM's recursion over types at its
+table limits (an estimate: the tool counts one round), 4 KB for interrupts, 8 KB for the run loop
+and drivers, and the 16 KiB that must remain (Task 9). That makes **128 KiB**. So:
+  - keep one app's lifetime (`App::validate` and the tick loop) in its own `#[inline(never)]`
+    function, and call `load` and `commit` outside it. Otherwise its `App` is on the stack during
+    `commit` too, and the peak is 122 KB before any allowance;
+  - put the arena in an uninitialized `#[esp_hal::ram(reclaimed)]` static (73,744 bytes on the S3).
+    It is still needed. Of the 342 KB main segment, `Kernel` takes 61 KB, `Session` 33 KB,
+    `VmScratch` 6 KB, and the existing firmware's code in RAM, audio ring and driver data 48 KB. That
+    leaves about 186 KiB for the stack, but only about 122 KiB if the arena is in there too;
   - put `Kernel`, `Session` and `VmScratch` in `StaticCell`s, initialized in place at startup before
     the stack is deep. `Kernel` needs the MAC, which is only known at run time;
-  - after building, compute the stack left from the section sizes. Require at least 160 KiB;
-  - at boot, paint the free stack, and log the high-water mark with each signature check.
+  - after building, compute the stack left from the section sizes. Require at least 128 KiB;
+  - run `tools/stack.py --allow-indirect` on the image for the functions that handle USB requests,
+    load, commit and tick, and compare with the table;
+  - at boot, paint the free stack, and log the high-water mark after each commit and signature check.
 
 - [ ] **Step 6: Build and commit** `feat(firmware): FNK0104 kernel`
 

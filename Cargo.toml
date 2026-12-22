@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["kernel-core", "charm"]
+members = ["kernel-core", "charm", "mldsa87-verify"]
 exclude = ["firmware"]
 
 [profile.test]
