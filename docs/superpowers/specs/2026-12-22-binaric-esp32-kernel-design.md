@@ -191,14 +191,22 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
 ## 7. Charming and reset
 
 - **Claim** works only when unclaimed. The screen shows the fingerprint and "Press BOOT to
-  accept". The button must be seen released, then pressed, within 30 seconds. While it waits,
-  every request except `STATUS` is refused, so the bytes accepted are exactly those whose
-  fingerprint is on screen. Accepting removes any loaded app.
+  accept". The claim ends after 30 seconds. While it waits, every request except `STATUS` is
+  refused, so the bytes accepted are exactly those whose fingerprint is on screen. Accepting
+  removes any loaded app.
+- **What counts as accepting**: a short press (under 2 seconds), when it is **released**. It must
+  begin at least 1 second after this prompt was completely drawn, after the button was seen
+  released, and end while the claim still waits. After a claim ends without acceptance, new ones
+  are refused for 3 seconds (`TooSoon`). So a press that was meant for one prompt, or that comes
+  slightly late, cannot accept another.
 - **Factory reset**: hold BOOT for 10 seconds while the kernel runs, with an on-screen
-  countdown. It erases all cell slots first, then writes an unclaimed snapshot to both banks.
-  Power loss part-way leaves the device still owned, possibly without its app; hold again to
-  finish. The erase feeds the watchdog after every sector and skips slots that are already blank.
-  There is no USB command for this.
+  countdown. It works in every state, also while a claim waits, and neither the hold nor
+  letting go early accepts the claim. It erases all cell slots first, then writes an unclaimed
+  snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
+  app; hold again to finish. The erase feeds the watchdog after every sector and skips slots that
+  are already blank. There is no USB command for this.
+- The button is debounced for 30 ms. After a restart, or a gap of over a second between two
+  samples, a hold starts again and a press needs a new release first.
 - **Lost keys**: the backup is a second owner key. With all keys lost, factory reset is the
   way back.
 
@@ -248,7 +256,8 @@ valid frame are log text on the PC and ignored on the device.
 
 Upload kinds: 1 manifest, 2 cell, 3 claim, 4 owner change. A reply has type `0x80 | request`
 and starts with a result code u8 (0 is success). `END` for a claim returns `AwaitingPresence`,
-and the PC polls `STATUS`. Uploads idle for 5 seconds are dropped. `COMMIT` without a pending
+and the PC polls `STATUS`. Right after
+another claim ended it returns `TooSoon` instead (§7). Uploads idle for 5 seconds are dropped. `COMMIT` without a pending
 manifest, or with cells missing, is refused. `BEGIN` refuses a size over the limit for its kind.
 
 The status block carries: protocol version, board id, device_id, state (unclaimed, claimed or
@@ -282,9 +291,9 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
   app that was already confirmed, RTC memory counts resets caused by a watchdog or panic (a panic
   halts until the watchdog fires). Trial apps are not counted, and have a count of zero. Only
   power-on, a new app, a claim, a factory reset, a rollback or 10 minutes of continuous healthy
-  running zero the count; confirmation and other restarts do not, or an app that hangs again and again could prevent a factory reset. The third crash
-  leaves the device idle, with USB and BOOT working, until a new commit, a factory reset or a
-  power cycle.
+  running zero the count; confirmation and other restarts do not, or an app that hangs again and
+  again could prevent a factory reset. The third crash leaves the device idle, with USB and BOOT
+  working, until a new commit, a factory reset or a power cycle.
 - Flash errors are reported and leave the previous state bank intact.
 - A missing codec, LED or touch controller is logged; that contract returns `EIO`.
 - `tools/install.sh` does the first install: it saves flash from 0 to 0x820000 (everything the

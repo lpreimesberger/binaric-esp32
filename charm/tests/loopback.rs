@@ -10,6 +10,7 @@ use charm::link::Link;
 use charm::pack::pack;
 use common::{Dev, Host, BOARD, DEVICE};
 use kernel_core::app::App;
+use kernel_core::button::{Button, Press};
 use kernel_core::kernel::{AppState, Ownership};
 use kernel_core::proto::*;
 use kernel_core::Error;
@@ -49,8 +50,9 @@ struct Board {
     app: (i64, u32),
     /// Press BOOT this long after a prompt appears.
     press_after: Option<u64>,
-    prompt: Option<([u8; 8], u64)>,
+    button: Button,
     prompts: Vec<[u8; 8]>,
+    /// Begin to hold BOOT for a little over 10 seconds at this time.
     reset_at: Option<u64>,
     /// Hits the n-th request of this type.
     fault: Option<(u8, usize, Fault)>,
@@ -79,7 +81,7 @@ impl Board {
             unix: TODAY,
             app: (0, 0),
             press_after: Some(2000),
-            prompt: None,
+            button: Button::new(),
             prompts: vec![],
             reset_at: None,
             fault: None,
@@ -146,8 +148,8 @@ impl Board {
                 self.app = (0, 0);
             }
             Action::ClaimRequested(fp) => {
-                self.prompt = Some((fp, self.now));
                 self.prompts.push(fp);
+                self.s.prompt_shown(self.now);
             }
             Action::OwnersChanged => self.restart_app(),
         }
@@ -167,23 +169,27 @@ impl Board {
     fn run(&mut self, ms: u64) {
         for _ in 0..ms / 10 {
             self.now += 10;
-            if self.reset_at.is_some_and(|t| self.now >= t) {
-                self.reset_at = None;
-                // As in the firmware, a failed reset is shown and left for the user to repeat.
-                let _ = self.d.k.factory_reset(&mut self.d.crashes);
-                self.s.reset();
-                self.restart_app();
-            }
-            if let Some(claim) = self.s.claim_bytes(self.now) {
-                let (_, since) = self.prompt.unwrap();
-                if self.press_after.is_some_and(|t| self.now - since >= t) {
-                    let r = self.d.k.accept_claim(
-                        self.swapped_claim.as_deref().unwrap_or(claim),
-                        &mut self.d.crashes,
-                    );
-                    self.s.finish_claim(r.is_ok());
+            let prompt = self.s.prompt_since(self.now);
+            let within = |t: Option<u64>, ms| t.is_some_and(|t| (t..t + ms).contains(&self.now));
+            let press = prompt.zip(self.press_after).map(|(p, after)| p + after);
+            let down = within(self.reset_at, 10_100) || within(press, 200);
+            match self.button.sample(down, self.now, prompt) {
+                Some(Press::Held10s) => {
+                    // As in the firmware, a failed reset is shown and left for the user to repeat.
+                    let _ = self.d.k.factory_reset(&mut self.d.crashes);
+                    self.s.reset(self.now);
                     self.restart_app();
                 }
+                Some(Press::Pressed) => {
+                    let claim = self.s.claim_bytes(self.now).unwrap();
+                    let claim = self.swapped_claim.as_deref().unwrap_or(claim);
+                    let r = self.d.k.accept_claim(claim, &mut self.d.crashes);
+                    self.s.finish_claim(r.is_ok(), self.now);
+                    self.restart_app();
+                }
+                None => {}
+            }
+            if self.s.claim_bytes(self.now).is_some() {
                 continue; // the app pauses under a prompt
             }
             self.tick();
@@ -413,7 +419,11 @@ fn a_claim_needs_the_button() {
     c.set(|b| b.press_after = None);
     failed(c.claim(&[&key(1)]), &["not pressed", "unclaimed"]);
     assert_eq!(c.ownership(), Ownership::Unclaimed);
-    c.set(|b| b.press_after = Some(29_000));
+    failed(c.claim(&[&key(1)]), &["a moment ago"]);
+    c.set(|b| {
+        b.run(3000);
+        b.press_after = Some(29_000);
+    });
     c.claim(&[&key(1)]).1.unwrap();
 }
 
@@ -691,7 +701,7 @@ fn a_failed_reset_is_noticed_and_can_be_repeated() {
     let c = broken();
     let again = |b: &mut Board| b.reset_at = Some(b.now + 60_000);
     // Holds BOOT again once the first attempt is over.
-    c.set(|b| b.run(6000));
+    c.set(|b| b.run(16_000));
     c.set(again);
     worked(c.command(commands::reset), &["\nunclaimed\n"]);
 }

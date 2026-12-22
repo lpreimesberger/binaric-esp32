@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod button;
 pub mod cells;
 pub mod flash;
 pub mod kernel;
@@ -36,6 +37,7 @@ pub enum Error {
     BadRequest = 19,
     AwaitingPresence = 20,
     AppFailed = 21,
+    TooSoon = 22,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

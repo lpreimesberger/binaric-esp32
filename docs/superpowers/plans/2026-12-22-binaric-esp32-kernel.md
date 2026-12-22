@@ -45,7 +45,8 @@ kernel-core/src/
   cells.rs                 cell slots (§5.2)
   app.rs                   policy and entry-signature checks, RAM layout (§6.3, §8)
   kernel.rs                offer, fill, commit, trial, claim, reset (§6, §7)
-  proto.rs                 frames, uploads, status block (§9)
+  button.rs                debounced BOOT: accept a claim, or factory reset (§7)
+  proto/                   frames, uploads, status block (§9)
 kernel-core/tests/         common/mod.rs (SimFlash, fixtures), one file per module
 charm/src/
   main.rs                  arguments, exit codes
@@ -1142,8 +1143,11 @@ pub struct Session { /* .. */ }
 impl Session {
     pub fn handle<F: Flash>(&mut self, k: &mut Kernel<F>, crashes: &mut u8, kind: u8, payload: &[u8], now_ms: u64,
         reply: &mut [u8; MAX_PAYLOAD]) -> (usize, Action);
-    pub fn claim_bytes(&self) -> Option<&[u8]>;
-    pub fn finish_claim(&mut self, accepted: bool);
+    pub fn prompt_shown(&mut self, now_ms: u64);
+    pub fn prompt_since(&mut self, now_ms: u64) -> Option<u64>;     // for Button::sample
+    pub fn claim_bytes(&mut self, now_ms: u64) -> Option<&[u8]>;
+    pub fn finish_claim(&mut self, accepted: bool, now_ms: u64);
+    pub fn reset(&mut self, now_ms: u64);                           // after a factory reset
 }
 pub struct Status { /* the §9 fields */ }  // encode, decode
 ```
@@ -1210,15 +1214,26 @@ loop:                                      # one app lifetime
     app = App::validate(arena, layout)
     tick = 0, state = 0
     loop:
-        feed watchdog; poll USB -> Session.handle; poll BOOT button
-        claim waiting   -> show prompt; released-then-pressed -> accept_claim; restart outer
-        BOOT held 10 s  -> factory_reset; restart outer
+        feed watchdog; push at most 1 KB of USB data to the Decoder -> Session.handle
+        ClaimRequested  -> draw the prompt completely, then session.prompt_shown(now)
+        press = button.sample(BOOT is low, now, session.prompt_since(now))
+        Pressed         -> kernel.accept_claim(session.claim_bytes(now)); session.finish_claim(ok, now);
+                           restart outer
+        Held10s         -> kernel.factory_reset; session.reset(now), even if it failed; restart outer
+        claim_bytes(now) is Some -> keep the prompt, or the countdown from button.held_ms(now); no ticks
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
         app.tick(..)    -> Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
                            Err: app_failed(); if not rolled back, wait 1 s without blocking USB; restart outer
 ```
+
+All decisions about the button are in `kernel_core::button` and `Session`; the firmware only samples
+the pin. Contracts and internal waits sample it too, with no prompt, and end the tick on
+`Held10s`, which is returned only once. Samples must never be more than a second apart, or a hold starts again.
+After `kernel.ready()` fails with `Flash`, the screen says to restart the device; with `Corrupt`, to
+hold BOOT for a factory reset. A hostile USB stream can cost 1 KB of hashing for every 2 bytes, which is
+why the Decoder gets a limited number of bytes per pass.
 
 The button is active low on GPIO0. The app pauses while a prompt is on screen, and restarts from
 tick 0 afterwards so it can redraw. Erasing all cell slots takes longer than the watchdog, so

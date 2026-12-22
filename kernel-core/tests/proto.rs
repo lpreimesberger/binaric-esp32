@@ -204,7 +204,7 @@ impl Rig {
             return false;
         };
         let r = self.d.k.accept_claim(bytes, &mut self.d.crashes);
-        self.s.finish_claim(r.is_ok());
+        self.s.finish_claim(r.is_ok(), self.now);
         r.is_ok()
     }
 }
@@ -445,9 +445,66 @@ fn a_claim_times_out_after_thirty_seconds() {
     assert_eq!(r.status().claim, ClaimProgress::TimedOut);
     assert_eq!(r.d.k.ownership(), Ownership::Unclaimed);
     // It can be tried again.
+    r.now += 3000;
     let again = r.upload(CLAIM, &claim(10, &[bob().pk]));
     assert_eq!(again, no(Error::AwaitingPresence));
     assert!(r.press());
+}
+
+/// Or an attacker's claim could appear just as the user presses the button.
+#[test]
+fn no_claim_follows_right_after_one_that_ended() {
+    type End = fn(&mut Rig);
+    let ends: [(&str, End); 3] = [
+        ("timeout", |r| r.now += 30_000),
+        ("failure", |r| {
+            r.d.flash.0.borrow_mut().fail_next = true;
+            assert!(!r.press());
+        }),
+        ("reset", |r| {
+            r.d.k.factory_reset(&mut r.d.crashes).unwrap();
+            r.s.reset(r.now);
+        }),
+    ];
+    let next = claim(10, &[stranger().pk]);
+    for (what, end) in ends {
+        let mut r = Rig::waiting();
+        end(&mut r);
+        r.s.claim_bytes(r.now); // the run loop notices
+        assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon), "{what}");
+        assert_eq!(r.action, Action::None);
+        r.now += 2999;
+        assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon), "{what}");
+        assert!(r.s.claim_bytes(r.now).is_none());
+        r.now += 1;
+        assert_eq!(r.upload(CLAIM, &next), no(Error::AwaitingPresence));
+    }
+    // Counted from when the prompt can have left the screen.
+    let mut r = Rig::waiting();
+    r.now += 60_000;
+    assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon));
+}
+
+#[test]
+fn a_press_counts_only_for_a_prompt_that_was_shown() {
+    let mut r = Rig::blank();
+    r.s.prompt_shown(r.now);
+    let c = claim(10, &[alice().pk]);
+    r.upload(CLAIM, &c);
+    assert_eq!(r.s.prompt_since(r.now), None);
+    r.now += 500;
+    r.s.prompt_shown(r.now);
+    let shown = r.now;
+    r.now += 500;
+    r.s.prompt_shown(r.now); // drawing it again changes nothing
+    assert_eq!(r.s.prompt_since(r.now), Some(shown));
+    r.now += 29_000;
+    assert_eq!(r.s.prompt_since(r.now), None);
+    // The next claim has a prompt of its own.
+    r.now += 3000;
+    r.upload(CLAIM, &c);
+    assert!(r.s.claim_bytes(r.now).is_some());
+    assert_eq!(r.s.prompt_since(r.now), None);
 }
 
 /// What is accepted must be what the screen shows.
@@ -550,13 +607,13 @@ fn a_factory_reset_drops_uploads_and_claims() {
     r.upload(MANIFEST, &counter(1).manifest(None, 1));
     r.begin(CELL, 4, hash(b"abcd"));
     r.d.k.factory_reset(&mut r.d.crashes).unwrap();
-    r.s.reset();
+    r.s.reset(r.now);
     assert_eq!(r.data(0, b"abcd"), no(Error::BadRequest));
     assert_eq!(r.ask(COMMIT, b""), no(Error::NothingPending));
 
     let mut r = Rig::waiting();
     r.d.k.factory_reset(&mut r.d.crashes).unwrap();
-    r.s.reset();
+    r.s.reset(r.now);
     assert!(!r.press());
     let s = r.status();
     assert_eq!(
@@ -631,7 +688,7 @@ fn a_status_round_trips_and_rejects_nonsense() {
             ClaimProgress::TimedOut,
         ] {
             for app in [AppState::Idle, AppState::Trial, AppState::Confirmed] {
-                for code in 0..=21 {
+                for code in 0..=22 {
                     s.last_error = error_from_code(code);
                     (s.ownership, s.claim, s.app) = (ownership, claim, app);
                     assert_eq!(Status::decode(&s.encode()), Ok(s));
@@ -658,10 +715,10 @@ fn a_status_round_trips_and_rejects_nonsense() {
 fn error_codes_convert_both_ways() {
     assert_eq!(result_code(Ok(())), 0);
     assert_eq!(error_from_code(0), None);
-    for code in 1..=21 {
+    for code in 1..=22 {
         assert_eq!(result_code(Err(error_from_code(code).unwrap())), code);
     }
-    assert!((22..=255).all(|c| error_from_code(c).is_none()));
+    assert!((23..=255).all(|c| error_from_code(c).is_none()));
 }
 
 // Garbage.

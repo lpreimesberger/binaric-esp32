@@ -98,6 +98,7 @@ fn reason(code: u8) -> String {
         Error::BadRequest => "it did not understand the request",
         Error::AwaitingPresence => "a claim is waiting for the BOOT button; try again later",
         Error::AppFailed => "the app failed",
+        Error::TooSoon => "another claim ended a moment ago; wait a few seconds and try again",
     }
     .into()
 }
@@ -278,7 +279,7 @@ pub fn claim(cx: &mut Cx, keys: &[OwnerKey]) -> Result<()> {
     writeln!(cx.out, "fingerprint: {}", String::from_utf8_lossy(&shown))?;
     writeln!(
         cx.out,
-        "If the screen shows the same, press BOOT within 30 seconds. If not, do not press it."
+        "If the screen shows the same, press BOOT briefly within 30 seconds. If not, do not press it."
     )?;
     let start = cx.clock.now();
     loop {

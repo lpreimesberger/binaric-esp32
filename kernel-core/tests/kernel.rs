@@ -706,6 +706,10 @@ fn an_app_from_a_commit_that_seemed_to_fail_starts_with_no_crashes() {
     d.k.confirm().unwrap();
     d.reset(true);
     assert_eq!((d.answer(), d.crashes), (Some(2), 1));
+    // `boot` alone does it, because the `load` after it may fail.
+    let (d, mut crashes) = (half_known(3), 3);
+    Dev::kernel(&d.flash).boot(false, &mut crashes).unwrap();
+    assert_eq!(crashes, 0);
     // Restarting first, even when the old app was no longer allowed to run.
     for crashes in [2, 3] {
         let mut d = half_known(crashes);
