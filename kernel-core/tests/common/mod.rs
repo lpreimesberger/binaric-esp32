@@ -5,6 +5,7 @@ use kernel_core::kernel::*;
 use kernel_core::state::BANK;
 use kernel_core::{Error, Hash, Result};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -27,6 +28,11 @@ pub struct SimFlash {
     pub fail_reads_after: Option<usize>,
     pub bytes_read: usize,
     pub largest_read: usize,
+    /// Reads, erases, writes and `alive` so far.
+    pub ops: usize,
+    /// During these operations the chip does not answer: reads give 0xFF and mutations do
+    /// nothing, all with `Ok`. Only `alive` can tell.
+    pub silent: Option<Range<usize>>,
 }
 
 impl SimFlash {
@@ -44,6 +50,8 @@ impl SimFlash {
             fail_reads_after: None,
             bytes_read: 0,
             largest_read: 0,
+            ops: 0,
+            silent: None,
         }
     }
     pub fn power_on(&mut self) {
@@ -54,14 +62,26 @@ impl SimFlash {
         self.fail_reads = 0;
         self.fail_reads_after = None;
         self.mutations = 0;
+        self.ops = 0;
+        self.silent = None;
+    }
+    /// Counts one operation. True if the chip does not answer it.
+    fn unheard(&mut self) -> bool {
+        self.ops += 1;
+        let silent = self.silent.as_ref();
+        silent.is_some_and(|w| w.contains(&(self.ops - 1)))
     }
     fn at(off: u32) -> usize {
         (off - STATE_BASE) as usize
     }
     /// Returns how many of `len` bytes land.
     fn mutate(&mut self, len: usize) -> Result<usize> {
+        let unheard = self.unheard();
         if self.dead || std::mem::take(&mut self.fail_next) {
             return Err(Error::Flash);
+        }
+        if unheard {
+            return Ok(0);
         }
         let n = self.mutations;
         self.mutations += 1;
@@ -78,8 +98,13 @@ impl SimFlash {
 
 impl Flash for SimFlash {
     fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()> {
+        let unheard = self.unheard();
         if self.dead {
             return Err(Error::Flash);
+        }
+        if unheard {
+            buf.fill(0xFF);
+            return Ok(());
         }
         if self.fail_reads_after == Some(self.mutations) {
             self.fail_reads_after = None;
@@ -112,7 +137,7 @@ impl Flash for SimFlash {
         let a = Self::at(off);
         for (m, b) in self.mem[a..a + n].iter_mut().zip(bytes) {
             // After a lost erase the bits just mix, as on the chip.
-            let erased = *m & *b == *b || self.drop_at.is_some();
+            let erased = *m & *b == *b || self.drop_at.is_some() || self.silent.is_some();
             assert!(erased, "write without erase");
             *m &= *b;
         }
@@ -121,6 +146,12 @@ impl Flash for SimFlash {
         } else {
             Ok(())
         }
+    }
+    fn alive(&mut self) -> Result<()> {
+        if self.unheard() || self.dead {
+            return Err(Error::Flash);
+        }
+        Ok(())
     }
 }
 
@@ -304,6 +335,9 @@ impl Flash for Shared {
     }
     fn write(&mut self, off: u32, bytes: &[u8]) -> Result<()> {
         self.0.borrow_mut().write(off, bytes)
+    }
+    fn alive(&mut self) -> Result<()> {
+        self.0.borrow_mut().alive()
     }
 }
 

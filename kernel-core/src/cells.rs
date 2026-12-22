@@ -129,24 +129,34 @@ fn pick_slot(f: &mut impl Flash, e: &Entry, in_use: impl Fn(&Hash) -> bool) -> R
             return Ok(slot);
         }
         if free.is_none() && !in_use(&held) {
-            free = Some(slot);
+            free = Some((slot, head));
         }
     }
-    free.ok_or(Error::Flash)
+    let (slot, head) = free.ok_or(Error::Flash)?;
+    // If the chip did not answer, a slot in use looked free. Look again before erasing it.
+    f.alive()?;
+    if read_header(f, slot)? != head {
+        return Err(Error::Flash);
+    }
+    Ok(slot)
 }
 
 /// Erases every sector that is not already blank, so repeating an interrupted call resumes it.
-/// `Error::Flash` if a sector is not blank afterwards.
+/// `Error::Flash` if a sector is not blank afterwards, or if the chip does not answer: then
+/// everything looks blank.
 pub fn erase_all(f: &mut impl Flash) -> Result<()> {
     for off in (CELLS_BASE..CELLS_END).step_by(SECTOR as usize) {
         if !is_blank(f, off)? {
             f.erase_sector(off)?;
-            if !is_blank(f, off)? {
-                return Err(Error::Flash);
-            }
         }
     }
-    Ok(())
+    f.alive()?;
+    for off in (CELLS_BASE..CELLS_END).step_by(SECTOR as usize) {
+        if !is_blank(f, off)? {
+            return Err(Error::Flash);
+        }
+    }
+    f.alive()
 }
 
 fn is_blank(f: &mut impl Flash, sector: u32) -> Result<bool> {

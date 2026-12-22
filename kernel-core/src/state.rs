@@ -8,6 +8,8 @@ pub const BANK: usize = 32 * 1024;
 const HEAD: usize = 64; // magic, format, generation, body length, BLAKE3 at 16..48, zeros
 const CHUNK: usize = 256;
 const MAX_TRIAL: u8 = 3;
+/// How often a bank is read before it counts as blank or damaged.
+const LOOKS: u8 = 3;
 /// The last generation that is written or loaded.
 const MAX_GENERATION: u32 = u32::MAX - 3;
 const FIXED: usize = 12; // seq_floor u32, trial u8, owners u8, active len u16, prev len u16, unsynced u8, 0
@@ -112,6 +114,36 @@ fn valid_end(buf: &[u8]) -> Option<usize> {
     ok.then_some(end)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bank {
+    Valid,
+    Blank,
+    Damaged,
+}
+
+/// Reads a bank into `buf`. A valid one proves itself by its checksum. Anything else could be a
+/// chip that does not answer, which reads as all 0xFF, and an older bank or no owner at all must
+/// not win because of that. So it takes several equal looks, with the chip alive around each.
+fn look(f: &mut impl Flash, base: u32, buf: &mut [u8]) -> Result<Bank> {
+    let mut seen = None;
+    for _ in 0..LOOKS {
+        f.alive()?;
+        f.read(base, buf)?;
+        let now = if valid_end(buf).is_some() {
+            return Ok(Bank::Valid);
+        } else if buf[..HEAD].iter().all(|b| *b == 0xFF) {
+            Bank::Blank
+        } else {
+            Bank::Damaged
+        };
+        if *seen.get_or_insert(now) != now {
+            return Err(Error::Flash);
+        }
+    }
+    f.alive()?;
+    seen.ok_or(Error::Flash)
+}
+
 /// Whether flash now holds `want`. It reads in small pieces, because the only buffer the size of
 /// a bank holds `want` itself.
 fn reads_back(f: &mut impl Flash, base: u32, want: &[u8]) -> Result<bool> {
@@ -179,14 +211,15 @@ impl State {
     ///
     /// After `Err` or `Ok(Loaded::Corrupt)` the state is empty and must NOT be read as
     /// unclaimed: only `Ok(Loaded::Fresh)` and `Ok(Loaded::Valid)` say who owns the device.
+    /// `Fresh` says it only at boot: a device that had a state a moment ago is not new.
     pub fn load(&mut self, f: &mut impl Flash, buf: &mut [u8]) -> Result<Loaded> {
         self.clear();
         let buf = &mut buf[..BANK];
         let (mut best, mut fresh) = (None, true);
         for bank in 0..2 {
-            f.read(STATE_BASE + bank * BANK as u32, buf)?;
-            fresh &= buf[..HEAD].iter().all(|b| *b == 0xFF);
-            if valid_end(buf).is_some() {
+            let found = look(f, STATE_BASE + bank * BANK as u32, buf)?;
+            fresh &= found == Bank::Blank;
+            if found == Bank::Valid {
                 let g = u32_at(buf, 8);
                 if best.is_none_or(|(_, b)| g > b) {
                     best = Some((bank, g));

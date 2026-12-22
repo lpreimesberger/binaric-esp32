@@ -101,7 +101,7 @@ impl<F: Flash> Kernel<F> {
     }
 
     fn try_boot(&mut self, abnormal: bool, crashes: &mut u8) -> Result<Booted> {
-        match self.reload()? {
+        match self.reload(true)? {
             Loaded::Corrupt => return Err(Error::Corrupt),
             Loaded::Fresh => self.save_both()?,
             Loaded::Valid if self.state.unsynced => self.save()?,
@@ -409,7 +409,7 @@ impl<F: Flash> Kernel<F> {
         self.running = false;
         if self.trusted.is_err() {
             // Finds the newest bank if a passing read error hid it, so that it is erased last.
-            let _ = self.reload();
+            let _ = self.reload(false);
         }
         let r = cells::erase_all(&mut self.flash).and_then(|()| {
             self.state.clear();
@@ -436,14 +436,15 @@ impl<F: Flash> Kernel<F> {
         r
     }
 
-    /// The only place that decides whether `state` can be believed.
-    fn reload(&mut self) -> Result<Loaded> {
+    /// The only place that decides whether `state` can be believed. Only `boot` may find a new
+    /// device: later on, blank flash means that the state was lost or cannot be read.
+    fn reload(&mut self, may_be_new: bool) -> Result<Loaded> {
         let mut unreadable = false;
         for attempt in 0..READS {
             match self.state.load(&mut self.flash, &mut self.buf) {
                 Ok(Loaded::Corrupt) => {}
                 // A chip that just failed may also read as blank, and that would mean unclaimed.
-                Ok(Loaded::Fresh) if attempt > 0 => unreadable = true,
+                Ok(Loaded::Fresh) if attempt > 0 || !may_be_new => unreadable = true,
                 Ok(loaded) => {
                     self.trusted = Ok(());
                     return Ok(loaded);
@@ -459,6 +460,7 @@ impl<F: Flash> Kernel<F> {
         self.trusted = Err(Error::Corrupt);
         Ok(Loaded::Corrupt)
     }
+
     /// After a failed write only flash knows whether the old or the new state holds.
     fn save(&mut self) -> Result<()> {
         let r = self.state.save(&mut self.flash, &mut self.buf);
@@ -470,7 +472,7 @@ impl<F: Flash> Kernel<F> {
     }
     fn reload_after(&mut self, saved: Result<()>) -> Result<()> {
         if saved.is_err() {
-            let _ = self.reload(); // if this fails too, the state is untrusted
+            let _ = self.reload(false); // if this fails too, the state is untrusted
         }
         saved
     }
@@ -516,14 +518,23 @@ fn read_checked(
     if !state.owners().is_empty() {
         m.verify(state.owners().iter())?;
     }
-    let mut r = Err(Error::Flash);
+    // A chip that does not answer makes cells look missing. So believe that an app is bad only
+    // after seeing it twice, with the chip alive in between.
+    let mut seen = None;
     for _ in 0..READS {
-        r = read_app(flash, &m, arena);
-        if r != Err(Error::Flash) {
-            break;
+        match read_app(flash, &m, arena) {
+            Err(Error::Flash) => {}
+            Err(e) if flash.alive().is_ok() => {
+                if seen == Some(e) {
+                    return Err(e);
+                }
+                seen = Some(e);
+            }
+            Err(_) => {}
+            ok => return ok,
         }
     }
-    r
+    Err(Error::Flash)
 }
 
 /// Fills the arena from flash and checks everything about the app except who signed it.
