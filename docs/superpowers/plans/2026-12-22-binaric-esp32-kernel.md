@@ -1060,7 +1060,7 @@ impl<F: Flash> Kernel<F> {
     pub fn owners(&self) -> &[OwnerKey];
     pub fn last_error(&self) -> Option<Error>;
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
-    pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout>;
+    pub fn load(&mut self, arena: &mut [u8; ARENA], crashes: &mut u8) -> Option<Layout>;
     pub fn running(&self) -> Option<Manifest<'_>>;
 
     pub fn offer(&mut self, manifest: &[u8]) -> Result<u16>;   // bitmap of missing cells
@@ -1074,7 +1074,7 @@ impl<F: Flash> Kernel<F> {
 
     pub fn check_claim(&self, claim: &[u8]) -> Result<[u8; 8]>; // fingerprint; changes nothing
     pub fn accept_claim(&mut self, claim: &[u8]) -> Result<()>; // caller has seen BOOT pressed
-    pub fn change_owners(&mut self, change: &[u8]) -> Result<()>;
+    pub fn change_owners(&mut self, change: &[u8], crashes: &mut u8) -> Result<()>;
     pub fn factory_reset(&mut self) -> Result<()>;
 }
 ```

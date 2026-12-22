@@ -382,7 +382,7 @@ impl Dev {
         self.load();
     }
     pub fn load(&mut self) -> bool {
-        self.layout = self.k.load(&mut self.arena);
+        self.layout = self.k.load(&mut self.arena, &mut self.crashes);
         self.layout.is_some()
     }
     pub fn fill(&mut self, m: &[u8], c: &Cells) -> Result<()> {

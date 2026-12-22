@@ -172,7 +172,8 @@ impl<F: Flash> Kernel<F> {
     ///
     /// Only a bad signature, hash or image makes the previous app take over. A flash that cannot
     /// be read proves nothing about the app, so the device idles and the next `load` tries again.
-    pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout> {
+    /// A takeover zeroes `crashes`, the counter given to `boot`.
+    pub fn load(&mut self, arena: &mut [u8; ARENA], crashes: &mut u8) -> Option<Layout> {
         self.running = false;
         self.healthy_since = None;
         if !self.trusted || self.halted {
@@ -198,6 +199,7 @@ impl<F: Flash> Kernel<F> {
         let r = read_checked(&mut self.flash, &self.state, &self.state.prev, arena)
             .and_then(|layout| self.roll_back().map(|()| layout));
         let layout = self.note(r).ok()?;
+        *crashes = 0;
         self.running = true;
         Some(layout)
     }
@@ -355,8 +357,9 @@ impl<F: Flash> Kernel<F> {
     }
 
     /// Replaces the owners. Drops any app that no new owner signed, so call `load` afterwards.
+    /// Dropping the active app zeroes `crashes`, the counter given to `boot`.
     /// A refused change changes nothing.
-    pub fn change_owners(&mut self, change: &[u8]) -> Result<()> {
+    pub fn change_owners(&mut self, change: &[u8], crashes: &mut u8) -> Result<()> {
         self.ready()?;
         if self.state.owners().is_empty() {
             return Err(Error::NotClaimed);
@@ -383,7 +386,13 @@ impl<F: Flash> Kernel<F> {
         self.state.set_owners(c.keys())?;
         self.state.seq_floor = c.seq();
         let r = self.save_both();
-        self.note(r)
+        self.note(r)?;
+        if !keep_active {
+            // The app that crashed is gone.
+            *crashes = 0;
+            self.halted = false;
+        }
+        Ok(())
     }
 
     /// Only call this after BOOT was held for 10 seconds. Works in every state. Cells go first,
