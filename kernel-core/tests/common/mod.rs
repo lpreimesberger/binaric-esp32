@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use kernel_core::flash::*;
-use kernel_core::{Error, Result};
+use kernel_core::{Error, Hash, Result};
 
 /// Covers the state and cell partitions. `cut_at = Some(n)` tears mutation number `n`
 /// (half of it lands, or `land` bytes), then every operation fails until `power_on`.
@@ -125,8 +125,17 @@ pub fn entry(n: u8, blob: &[u8]) -> Entry {
 
 /// Signed by `key`, or unsigned when `None`. The root is the last entry.
 pub fn manifest(key: Option<&Key>, seq: u32, target: [u8; 8], entries: &[Entry]) -> Vec<u8> {
+    manifest_for(entries.last().unwrap().core_hash, key, seq, target, entries)
+}
+
+pub fn manifest_for(
+    root: Hash,
+    key: Option<&Key>,
+    seq: u32,
+    target: [u8; 8],
+    entries: &[Entry],
+) -> Vec<u8> {
     let mut out = vec![0; 8192];
-    let root = entries.last().unwrap().core_hash;
     let n = encode_body(&mut out, key.map(|k| &k.pk), target, seq, &root, entries).unwrap();
     out.truncate(n);
     if let Some(k) = key {
@@ -154,4 +163,96 @@ pub fn change(signer: &Key, device: [u8; 8], seq: u32, keys: &[OwnerKey]) -> Vec
     let sig = signer.sign(&out, OWNERS_CTX);
     out.extend(sig);
     out
+}
+
+/// A compiled app: its cells in manifest order.
+#[derive(Clone)]
+pub struct Cells {
+    pub root: Hash,
+    pub cells: Vec<(Hash, Vec<u8>)>,
+}
+
+impl Cells {
+    pub fn entries(&self) -> Vec<Entry> {
+        self.cells
+            .iter()
+            .map(|(h, b)| Entry {
+                core_hash: *h,
+                ..entry(0, b)
+            })
+            .collect()
+    }
+    pub fn manifest(&self, key: Option<&Key>, seq: u32) -> Vec<u8> {
+        manifest_for(self.root, key, seq, BOARD, &self.entries())
+    }
+}
+
+/// Compiles named `.sexpr` sources, callees first. The last one is the root.
+pub fn compile(sources: &[(&str, &str)]) -> Cells {
+    use binaric::{bundle::Bundle, bytecode::compile_to_bytecode, hash::canonicalize_and_hash};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "store-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store = binaric::store::Store::open(&dir).unwrap();
+    for (name, src) in sources {
+        let p = binaric::sexpr::parse_program_with_resolver(src, Some(&store))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let hash = store.put(&canonicalize_and_hash(&p).unwrap()).unwrap();
+        store.bind_name(name, hash).unwrap();
+    }
+    let root = sources.last().unwrap().0.to_string();
+    let (_, bundle) =
+        Bundle::export_from_store(&store, std::slice::from_ref(&root), true, None).unwrap();
+    let root = store.resolve_name(&root).unwrap().0;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let cells = bundle.objects.iter();
+    Cells {
+        root,
+        cells: cells
+            .map(|(h, p)| (h.0, compile_to_bytecode(p).to_exec_bytes()))
+            .collect(),
+    }
+}
+
+/// A two-cell app: each tick adds `n` to its state.
+pub fn counter(n: i64) -> Cells {
+    let step = format!(
+        "(program [] ((%x i64)) -> (i64) (%n (const i64 {n})) (%r (prim add %x %n)) (results %r))"
+    );
+    compile(&[("step", &step), ("root", COUNTER_ROOT)])
+}
+pub const COUNTER_ROOT: &str = "(program [] ((%t i64) (%s i64)) -> (bool i64 i64)
+  (%ok (const bool true)) (%zero (const i64 0)) (%r (call @step %s)) (results %ok %zero %r))";
+
+/// Hardware that always works and records what was asked of it.
+#[derive(Default)]
+pub struct Host {
+    pub calls: Vec<&'static str>,
+}
+
+impl binaric_embed::EmbedHost for Host {
+    fn stdout_write(&mut self, _: &str) {}
+    fn kv_get(&mut self, _: &str) -> i64 {
+        0
+    }
+    fn kv_put(&mut self, _: &str, _: i64) {}
+    fn clock_now_ms(&mut self) -> i64 {
+        0
+    }
+    fn led_write(&mut self, _: u16, _: &[u8]) -> (bool, i64) {
+        self.calls.push("led");
+        (true, 0)
+    }
+    fn tone_play(&mut self, _: u16, _: i64, _: i64, _: i64) -> (bool, i64) {
+        self.calls.push("tone");
+        (true, 0)
+    }
+    fn touch_read(&mut self, _: u16) -> (bool, i64, i64, i64, i64) {
+        self.calls.push("touch");
+        (true, 0, 0, 0, 0)
+    }
 }
