@@ -14,6 +14,11 @@ pub fn key_id(pk: &OwnerKey) -> [u8; 8] {
     id
 }
 
+/// Whether any key has this id. It proves nothing about a signature.
+pub fn knows<'k>(mut keys: impl Iterator<Item = &'k OwnerKey>, id: [u8; 8]) -> bool {
+    keys.any(|k| key_id(k) == id)
+}
+
 /// Tries every key whose id matches, so a key sharing those 8 bytes cannot shadow another.
 pub fn verify<'k>(
     keys: impl Iterator<Item = &'k OwnerKey>,

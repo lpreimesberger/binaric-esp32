@@ -93,6 +93,16 @@ impl<'a> Manifest<'a> {
     pub fn entries(self) -> impl Iterator<Item = Entry> + 'a {
         (0..self.count()).map(move |i| self.entry(i))
     }
+    /// The signer check of §6 without the signature check, so the caller can check the
+    /// sequence number between this and `verify`.
+    pub fn signer_known<'k>(&self, keys: impl Iterator<Item = &'k OwnerKey>) -> Result<()> {
+        if self.alg() == ALG_NONE {
+            return Err(Error::Unsigned);
+        }
+        sig::knows(keys, self.key_id())
+            .then_some(())
+            .ok_or(Error::UnknownKey)
+    }
     pub fn verify<'k>(&self, keys: impl Iterator<Item = &'k OwnerKey>) -> Result<()> {
         if self.alg() == ALG_NONE {
             return Err(Error::Unsigned);

@@ -33,10 +33,12 @@ impl Blob {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
-    /// `b` must be at most `MAX_MANIFEST` bytes; a parsed manifest always is.
-    pub fn set(&mut self, b: &[u8]) {
-        self.bytes[..b.len()].copy_from_slice(b);
+    /// Stores `b`, or changes nothing if it is longer than `MAX_MANIFEST`.
+    pub fn set(&mut self, b: &[u8]) -> Result<()> {
+        let dst = self.bytes.get_mut(..b.len()).ok_or(Error::Malformed)?;
+        dst.copy_from_slice(b);
         self.len = b.len();
+        Ok(())
     }
     pub fn clear(&mut self) {
         self.len = 0;
@@ -84,8 +86,16 @@ fn valid_end(buf: &[u8]) -> Option<usize> {
     if buf[..4] != *b"BSTA" || u32_at(buf, 4) != 1 {
         return None;
     }
-    let end = HEAD + u32_at(buf, 12) as usize;
-    if !(HEAD + FIXED..=BANK).contains(&end) || buf[16..48] != checksum(buf, end) {
+    if u32_at(buf, 8) == u32::MAX {
+        return None;
+    }
+    // Bounded before any arithmetic: a torn header can hold 0xFFFFFFFF, and usize is 32 bits.
+    let len = u32_at(buf, 12) as usize;
+    if !(FIXED..=BANK - HEAD).contains(&len) {
+        return None;
+    }
+    let end = HEAD + len;
+    if buf[16..48] != checksum(buf, end) {
         return None;
     }
     let b = &buf[HEAD..end];
@@ -122,13 +132,20 @@ impl State {
     pub fn owners(&self) -> &[OwnerKey] {
         &self.owner_keys[..self.owner_count]
     }
-    /// At most `MAX_OWNERS` keys; a parsed claim or change always is.
-    pub fn set_owners<'k>(&mut self, keys: impl Iterator<Item = &'k OwnerKey>) {
-        self.owner_count = 0;
+    /// Replaces the owner set, or changes nothing if there are more than `MAX_OWNERS` keys.
+    pub fn set_owners<'k>(&mut self, keys: impl Iterator<Item = &'k OwnerKey>) -> Result<()> {
+        // References only: a copy of the keys would not fit comfortably on the device's stack.
+        let mut new = [None; MAX_OWNERS];
+        let mut count = 0;
         for k in keys {
-            self.owner_keys[self.owner_count] = *k;
-            self.owner_count += 1;
+            *new.get_mut(count).ok_or(Error::Malformed)? = Some(k);
+            count += 1;
         }
+        for (dst, src) in self.owner_keys.iter_mut().zip(new.into_iter().flatten()) {
+            *dst = *src;
+        }
+        self.owner_count = count;
+        Ok(())
     }
     /// Forgets everything except which bank to write next.
     pub fn clear(&mut self) {
@@ -140,7 +157,12 @@ impl State {
         self.prev.clear();
     }
 
+    /// Replaces `self` with the newest valid bank.
+    ///
+    /// After `Err` or `Ok(Loaded::Corrupt)` the state is empty and must NOT be read as
+    /// unclaimed: only `Ok(Loaded::Fresh)` and `Ok(Loaded::Valid)` say who owns the device.
     pub fn load(&mut self, f: &mut impl Flash, buf: &mut [u8]) -> Result<Loaded> {
+        self.clear();
         let buf = &mut buf[..BANK];
         let (mut best, mut fresh) = (None, true);
         for bank in 0..2 {
@@ -153,7 +175,6 @@ impl State {
                 }
             }
         }
-        self.clear();
         let Some((bank, generation)) = best else {
             (self.generation, self.bank) = (0, 1);
             return Ok(if fresh {
@@ -179,8 +200,8 @@ impl State {
         }
         self.owner_count = b[5] as usize;
         let active_end = keys_end + u16_at(b, 6);
-        self.active.set(&b[keys_end..active_end]);
-        self.prev.set(&b[active_end..active_end + u16_at(b, 8)]);
+        self.active.set(&b[keys_end..active_end])?;
+        self.prev.set(&b[active_end..active_end + u16_at(b, 8)])?;
         Ok(Loaded::Valid)
     }
 
@@ -190,6 +211,12 @@ impl State {
     }
 
     fn write(&mut self, f: &mut impl Flash, buf: &mut [u8], unsynced: bool) -> Result<()> {
+        // u32::MAX is never written, because `valid_end` rejects it.
+        let generation = self
+            .generation
+            .checked_add(1)
+            .filter(|g| *g != u32::MAX)
+            .ok_or(Error::Corrupt)?;
         let buf = &mut buf[..BANK];
         buf.fill(0);
         let mut at = HEAD + FIXED;
@@ -210,7 +237,6 @@ impl State {
         b[6..8].copy_from_slice(&(self.active.len as u16).to_le_bytes());
         b[8..10].copy_from_slice(&(self.prev.len as u16).to_le_bytes());
         b[10] = u8::from(unsynced);
-        let generation = self.generation + 1;
         buf[..4].copy_from_slice(b"BSTA");
         buf[4] = 1;
         buf[8..12].copy_from_slice(&generation.to_le_bytes());
