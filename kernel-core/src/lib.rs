@@ -8,6 +8,7 @@ pub mod kernel;
 pub mod manifest;
 pub mod owners;
 pub mod proto;
+pub mod self_test;
 pub mod sig;
 pub mod state;
 
