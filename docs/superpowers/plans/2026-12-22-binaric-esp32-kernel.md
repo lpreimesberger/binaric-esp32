@@ -1090,7 +1090,7 @@ Rules that are easy to get wrong:
   7. `accept_claim` re-parses, requires `Unclaimed`, clears apps and pending, sets owners and floor, then `save_both`.
   8. `change_owners` checks device, signer, `seq > floor` and signature; drops any app the new set cannot verify, promoting a verifiable `prev`; drops pending; then `save_both`.
   9. `factory_reset` drops pending, runs `cells::erase_all`, then clears the state and calls `save_both`. This order means an unclaimed device never holds old cells.
-  10. `boot` counts a crash only if the app was confirmed **before** this boot. A normal boot, a commit and a rollback zero the counter. The idle state it causes is not persisted.
+  10. `boot` counts a crash only if the app was confirmed **before** this boot. Only power-on, a commit, a rollback and `HEALTHY_MS` of healthy running zero the counter. The idle state it causes is not persisted.
   11. `erase_all` skips blank slots, so an interrupted reset makes progress when repeated.
   12. `in_use` for `cells::write` covers active, previous **and** pending.
 
@@ -1215,7 +1215,7 @@ loop:                                      # one app lifetime
         BOOT held 10 s  -> factory_reset; restart outer
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
-        app.tick(..)    -> Ok: tick += 1, confirm() and zero the RTC counter at 100 good ticks,
+        app.tick(..)    -> Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
                            Err: app_failed(); if not rolled back, wait 1 s without blocking USB; restart outer
 ```

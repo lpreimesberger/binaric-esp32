@@ -11,6 +11,9 @@ use crate::{Error, Hash, Result};
 
 /// Boots on trial before a rollback, and crashes in a row before idling.
 const MAX_BOOTS: u8 = 3;
+/// How long an app must run without trouble before its earlier crashes are forgotten: far more
+/// than the 10 seconds that a factory reset needs.
+pub const HEALTHY_MS: u64 = 600_000;
 
 pub struct Config {
     pub target: [u8; 8],
@@ -52,6 +55,8 @@ pub struct Kernel<F: Flash> {
     halted: bool,
     /// The app that `state` calls active is in the arena.
     running: bool,
+    /// When `healthy` was first called for the app in the arena.
+    healthy_since: Option<u64>,
     /// The offered manifest, and which of its cells are not in flash yet.
     pending: Blob,
     missing: u16,
@@ -68,6 +73,7 @@ impl<F: Flash> Kernel<F> {
             trusted: false,
             halted: true,
             running: false,
+            healthy_since: None,
             pending: Blob::new(),
             missing: 0,
             last_error: None,
@@ -77,9 +83,10 @@ impl<F: Flash> Kernel<F> {
 
     /// Call once at reset, then `load`. Loads the state and advances or rolls back a trial.
     ///
-    /// `crashes` counts watchdog and panic resets in a row (`abnormal`) of a confirmed app. The
-    /// caller keeps it in RTC memory, and zeroes it at power-on and after 100 good ticks. At 3,
-    /// `load` gives None.
+    /// `crashes` counts watchdog and panic resets (`abnormal`) of a confirmed app. At 3, `load`
+    /// gives None. The caller keeps it in RTC memory and zeroes it at power-on, and never
+    /// otherwise: the kernel zeroes it after a commit, a rollback or `HEALTHY_MS`. Anything less
+    /// would let an app that hangs over and over keep the user from ever resetting the device.
     ///
     /// After an error the device idles but must keep serving USB and the button: `Corrupt` needs
     /// a factory reset, and anything else a new app or another boot.
@@ -100,21 +107,19 @@ impl<F: Flash> Kernel<F> {
         }
         if self.state.trial == 0 {
             // Only an app that was already confirmed: the trial counter covers the others.
-            *crashes = if abnormal && !self.state.active.is_empty() {
-                crashes.saturating_add(1)
-            } else {
-                0
-            };
+            if abnormal && !self.state.active.is_empty() {
+                *crashes = crashes.saturating_add(1);
+            }
             self.halted = *crashes >= MAX_BOOTS;
             if self.halted {
                 self.last_error = Some(Error::AppFailed);
             }
             return Ok(Booted::Normal);
         }
-        *crashes = 0;
         if self.state.trial >= MAX_BOOTS {
             self.last_error = Some(Error::AppFailed);
             self.roll_back()?;
+            *crashes = 0;
             self.halted = false;
             return Ok(Booted::RolledBack);
         }
@@ -164,6 +169,7 @@ impl<F: Flash> Kernel<F> {
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
     pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout> {
         self.running = false;
+        self.healthy_since = None;
         if !self.trusted || self.halted {
             return None;
         }
@@ -240,6 +246,7 @@ impl<F: Flash> Kernel<F> {
         *crashes = 0;
         self.halted = false;
         self.running = true;
+        self.healthy_since = None;
         self.last_error = None;
         Ok(layout)
     }
@@ -268,8 +275,20 @@ impl<F: Flash> Kernel<F> {
         self.missing = 0;
     }
 
-    /// Ends the trial. Call after 100 good ticks, and zero the crash counter too. Writes nothing
-    /// if the app is already confirmed.
+    /// Call after every good tick, with any clock that only runs forward. Zeroes `crashes` once
+    /// the app has run for `HEALTHY_MS` since it was loaded.
+    pub fn healthy(&mut self, now_ms: u64, crashes: &mut u8) {
+        if !self.running {
+            return;
+        }
+        let since = *self.healthy_since.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) >= HEALTHY_MS {
+            *crashes = 0;
+        }
+    }
+
+    /// Ends the trial. Call after 100 good ticks. Writes nothing if the app is already confirmed.
+    /// It proves too little to zero the crash counter; see `healthy`.
     pub fn confirm(&mut self) -> Result<()> {
         self.ready()?;
         if self.state.trial == 0 {

@@ -539,22 +539,82 @@ fn a_confirmed_app_that_keeps_crashing_idles_until_a_commit() {
     assert_eq!(d.reloaded(), Some(2));
 }
 
+/// An app that behaves for 100 ticks and then hangs, again and again, must not keep the user from
+/// ever holding BOOT for 10 seconds.
 #[test]
-fn a_normal_boot_or_a_rollback_forgives_crashes() {
+fn an_app_that_hangs_after_every_confirmation_is_stopped() {
+    let mut d = Dev::blank();
+    let c = counter(1);
+    d.push(&c.manifest(None, 1), &c).unwrap();
+    for boot in 0..3 {
+        assert_eq!(d.answer(), Some(1), "boot {boot}");
+        // 100 good ticks, then nothing until the watchdog fires.
+        for tick in 0..100 {
+            d.k.healthy(1_000 + 10 * tick, &mut d.crashes);
+        }
+        d.k.confirm().unwrap();
+        d.reset(true);
+        assert_eq!(d.crashes, boot + 1);
+    }
+    // Neither another restart nor time spent idle brings it back.
+    for abnormal in [false, true, false] {
+        d.reset(abnormal);
+        assert_eq!((d.answer(), d.k.app_state()), (None, AppState::Idle));
+        d.k.healthy(0, &mut d.crashes);
+        d.k.healthy(10 * HEALTHY_MS, &mut d.crashes);
+        assert!(d.crashes >= 3);
+    }
+    d.k.factory_reset().unwrap();
+    assert_eq!(d.k.ownership(), Ownership::Unclaimed);
+}
+
+#[test]
+fn a_restart_does_not_forgive_crashes() {
+    let mut d = Dev::running(1, 20);
+    for (abnormal, crashes) in [(true, 1), (false, 1), (true, 2), (false, 2), (true, 3)] {
+        d.reset(abnormal);
+        assert_eq!(d.crashes, crashes);
+    }
+    assert_eq!(d.answer(), None);
+    // A power cycle does.
+    d = Dev::on(d.snapshot());
+    assert_eq!((d.answer(), d.crashes), (Some(1), 0));
+}
+
+#[test]
+fn ten_healthy_minutes_forgive_crashes() {
     let mut d = Dev::running(1, 20);
     d.reset(true);
     d.reset(true);
-    d.reset(false);
+    // Counted from the first call after a load, whatever the clock says.
+    d.k.healthy(5_000, &mut d.crashes);
+    d.k.healthy(5_000 + HEALTHY_MS - 1, &mut d.crashes);
+    assert_eq!(d.crashes, 2);
+    // An app that failed and was loaded again starts over.
+    assert_eq!(d.k.app_failed(&mut d.crashes), Ok(false));
+    d.load();
+    d.k.healthy(5_000 + HEALTHY_MS, &mut d.crashes);
+    d.k.healthy(5_000 + 2 * HEALTHY_MS - 1, &mut d.crashes);
+    assert_eq!(d.crashes, 2);
+    d.k.healthy(5_000 + 2 * HEALTHY_MS, &mut d.crashes);
     assert_eq!(d.crashes, 0);
     d.reset(true);
-    d.reset(true);
-    let c = counter(2);
-    d.push(&c.manifest(Some(alice()), 21), &c).unwrap();
+    assert_eq!((d.answer(), d.crashes), (Some(1), 1));
+    // A clock that runs backwards forgives nothing.
+    d.k.healthy(u64::MAX, &mut d.crashes);
+    d.k.healthy(0, &mut d.crashes);
+    assert_eq!(d.crashes, 1);
+}
+
+#[test]
+fn a_rollback_forgives_crashes() {
+    let mut d = Dev::running(1, 20);
+    d.push_counter(2, 21).unwrap();
     d.crashes = 2;
     assert_eq!(d.k.app_failed(&mut d.crashes), Ok(true));
     assert_eq!(d.crashes, 0);
     d.reset(true);
-    assert_eq!(d.answer(), Some(1));
+    assert_eq!((d.answer(), d.crashes), (Some(1), 1));
     d.crashes = u8::MAX; // RTC memory can hold anything
     d.reset(true);
     assert_eq!((d.answer(), d.crashes), (None, u8::MAX));
