@@ -840,6 +840,7 @@ dependencies = [
  "esp-hal",
  "esp-println",
  "kernel-core",
+ "mldsa87-verify",
 ]
 
 [[package]]

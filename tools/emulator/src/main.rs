@@ -4,6 +4,9 @@
 #![no_main]
 #![allow(static_mut_refs)] // one thread, no interrupts
 
+#[path = "../../../mldsa87-verify/tests/cases/mod.rs"]
+mod cases;
+
 use binaric_embed::{EmbedHost, VmScratch};
 use core::mem::MaybeUninit;
 use esp_println::println;
@@ -23,6 +26,18 @@ macro_rules! built {
 static MANIFEST: &[u8] = built!("manifest.bin");
 static CELLS: [&[u8]; 2] = [built!("cell0.bin"), built!("cell1.bin")];
 const TICKS: i64 = 100;
+
+/// Files from mldsa87-verify, and how many cases of each are valid and invalid.
+macro_rules! vectors {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../mldsa87-verify/tests/vectors/", $name))
+    };
+}
+static VECTORS: [(&str, &[u8], [u32; 2]); 3] = [
+    ("ACVP", vectors!("acvp87.bin"), [3, 12]),
+    ("Wycheproof", vectors!("wycheproof87.bin"), [71, 163]),
+    ("crafted", vectors!("crafted87.bin"), [1, 1]),
+];
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
@@ -100,11 +115,28 @@ fn run(k: &Kernel<RamFlash>, arena: &[u8; ARENA], layout: &Layout) {
     assert_eq!(state, 3 * TICKS);
 }
 
+fn check_vectors() {
+    for (name, file, expected) in VECTORS {
+        let mut seen = [0; 2];
+        for (i, c) in cases::cases(file).enumerate() {
+            let valid = mldsa87_verify::verify(c.pk, c.msg, c.ctx, c.sig);
+            assert_eq!(valid, c.valid, "{name} case {i}");
+            seen[usize::from(!valid)] += 1;
+        }
+        assert_eq!(seen, expected, "{name}");
+        println!(
+            "vectors passed: {}, {} valid, {} not",
+            name, seen[0], seen[1]
+        );
+    }
+}
+
 #[esp_hal::main]
 fn main() -> ! {
     // No `esp_hal::init`: it waits for hardware that the emulator lacks.
     kernel_core::self_test::self_test().unwrap();
     println!("self-test passed");
+    check_vectors();
 
     let k = unsafe { &mut KERNEL };
     let arena = unsafe {

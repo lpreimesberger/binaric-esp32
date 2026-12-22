@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the crypto self-test and a push, restart and load on an emulated ESP32-S3, without a board.
+# Runs the crypto self-test, all ML-DSA-87 test vectors, and a push, restart and load on an emulated
+# ESP32-S3, without a board.
 # Finds what tests on the PC cannot: code that the Xtensa compiler builds wrongly.
 # Needs the esp Rust toolchain, espflash, and Espressif's QEMU (idf_tools.py install qemu-xtensa).
 set -eu
@@ -37,5 +38,5 @@ until grep -aqE '^(PASS|FAIL)' "$tmp/log"; do
     seconds=$((seconds + 1))
 done
 sleep 1 # for the rest of the line
-sed -n '/^self-test/p; /^push/p; /^PASS/p; /^FAIL/,$p' "$tmp/log"
+sed -n '/^self-test/p; /^vectors/p; /^push/p; /^PASS/p; /^FAIL/,$p' "$tmp/log"
 grep -aq '^PASS' "$tmp/log"
