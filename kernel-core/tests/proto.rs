@@ -157,9 +157,14 @@ impl Rig {
     }
     fn ask(&mut self, kind: u8, payload: &[u8]) -> Vec<u8> {
         let mut reply = [0xEE; MAX_PAYLOAD];
-        let (n, action) = self
-            .s
-            .handle(&mut self.d.k, kind, payload, self.now, &mut reply);
+        let (n, action) = self.s.handle(
+            &mut self.d.k,
+            &mut self.d.crashes,
+            kind,
+            payload,
+            self.now,
+            &mut reply,
+        );
         self.action = action;
         reply[..n].to_vec()
     }
@@ -513,6 +518,20 @@ fn an_owner_change_drops_what_was_pending() {
     assert_eq!(r.action, Action::OwnersChanged);
     assert_eq!(r.ask(COMMIT, b""), no(Error::NothingPending));
     assert_eq!(r.data(0, b"x"), no(Error::BadRequest));
+}
+
+/// An app that crashed too often leaves the device idle. When its owner goes, so does the count,
+/// or the next boot would hold it against whatever runs then.
+#[test]
+fn an_owner_change_reaches_the_crash_counter() {
+    let mut r = Rig::on(Dev::running(1, 20));
+    r.d.crashes = 2;
+    let keep = change(alice(), DEVICE, 21, &[alice().pk, bob().pk]);
+    assert_eq!(r.upload(OWNERS, &keep), OK);
+    assert_eq!(r.d.crashes, 2);
+    let drop = change(alice(), DEVICE, 22, &[bob().pk]);
+    assert_eq!(r.upload(OWNERS, &drop), OK);
+    assert_eq!(r.d.crashes, 0);
 }
 
 /// The kernel may hold the new owners or have dropped the app, so the run loop must look again.

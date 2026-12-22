@@ -430,3 +430,17 @@ fn a_write_that_did_not_land_is_an_error() {
         assert!(holds(&mut f, &b), "retry after mutation {n}");
     }
 }
+
+#[test]
+fn an_erase_that_did_not_happen_is_an_error() {
+    let mut full = SimFlash::new();
+    put(&mut full, &blob(1, 9_000)); // three sectors
+    for n in 0..3 {
+        let mut f = full.clone();
+        f.power_on();
+        f.drop_at = Some(n);
+        assert_eq!(erase_all(&mut f), Err(Error::Flash), "erase {n}");
+        erase_all(&mut f).unwrap();
+        assert!(f.mem.iter().all(|b| *b == 0xFF), "repeat after erase {n}");
+    }
+}

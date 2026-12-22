@@ -111,10 +111,12 @@ impl Session {
         self.device_id = device_id;
     }
 
-    /// Answers one request. Returns the length of the reply's payload.
+    /// Answers one request. Returns the length of the reply's payload. `crashes` is the counter
+    /// given to `Kernel::boot`.
     pub fn handle<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         kind: u8,
         payload: &[u8],
         now_ms: u64,
@@ -127,7 +129,7 @@ impl Session {
             reply[1..=STATUS_LEN].copy_from_slice(&s.encode());
             return (1 + STATUS_LEN, Action::None);
         }
-        let (result, action) = self.request(k, kind, payload, now_ms);
+        let (result, action) = self.request(k, crashes, kind, payload, now_ms);
         reply[0] = result.err().map_or(0, |e| e as u8);
         match (action, result) {
             (Action::Commit, _) => (0, action),
@@ -157,7 +159,7 @@ impl Session {
         }
     }
 
-    /// Call after `Kernel::factory_reset`. Forgets uploads and claims.
+    /// Call after `Kernel::factory_reset`, even one that failed. Forgets uploads and claims.
     pub fn reset(&mut self) {
         self.upload = None;
         self.claim = ClaimProgress::None;
@@ -178,6 +180,7 @@ impl Session {
     fn request<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         kind: u8,
         payload: &[u8],
         now_ms: u64,
@@ -213,7 +216,7 @@ impl Session {
                 Err(e) => refuse(e),
             },
             END if payload.is_empty() => match upload {
-                Some(u) if u.got == u.total => self.finish(k, &u, now_ms),
+                Some(u) if u.got == u.total => self.finish(k, crashes, &u, now_ms),
                 _ => refuse(Error::BadRequest),
             },
             COMMIT if payload.is_empty() => match self.lacking {
@@ -231,6 +234,7 @@ impl Session {
     fn finish<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         u: &Upload,
         now_ms: u64,
     ) -> (Result<Option<u16>>, Action) {
@@ -264,7 +268,7 @@ impl Session {
                 Err(e) => (Err(e), Action::None),
             },
             OWNERS => {
-                let r = k.change_owners(bytes);
+                let r = k.change_owners(bytes, crashes);
                 // Every other refusal comes before the kernel touches anything.
                 let changed = matches!(r, Ok(()) | Err(Error::Flash));
                 if changed {

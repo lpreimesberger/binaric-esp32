@@ -136,10 +136,14 @@ fn pick_slot(f: &mut impl Flash, e: &Entry, in_use: impl Fn(&Hash) -> bool) -> R
 }
 
 /// Erases every sector that is not already blank, so repeating an interrupted call resumes it.
+/// `Error::Flash` if a sector is not blank afterwards.
 pub fn erase_all(f: &mut impl Flash) -> Result<()> {
     for off in (CELLS_BASE..CELLS_END).step_by(SECTOR as usize) {
         if !is_blank(f, off)? {
             f.erase_sector(off)?;
+            if !is_blank(f, off)? {
+                return Err(Error::Flash);
+            }
         }
     }
     Ok(())

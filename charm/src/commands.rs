@@ -176,6 +176,12 @@ fn now(s: &Status) -> String {
     )
 }
 
+/// Whether the last error is about storage, not about how an app behaved. An idle device may then
+/// still have its app: it does not roll back because of a flash that cannot be read.
+fn stored_app_failed(s: &Status) -> bool {
+    !matches!(s.last_error, None | Some(Error::AppFailed))
+}
+
 fn warn(cx: &mut Cx, text: &str) -> Result<()> {
     writeln!(cx.out, "warning: {text}")?;
     Ok(())
@@ -334,6 +340,14 @@ pub fn owners(cx: &mut Cx, key: &BundleKeyFile, keys: &[OwnerKey]) -> Result<()>
     writeln!(cx.out, "the device now has {} owner key(s)", keys.len())?;
     if before.app != AppState::Idle {
         match query(cx.link) {
+            Ok(s) if s.app == AppState::Idle && stored_app_failed(&s) => warn(
+                cx,
+                &format!(
+                    "it runs no app now. Either no new owner had signed it, or it could not be \
+                     loaded; restart the device to try again. {}",
+                    now(&s)
+                ),
+            )?,
             Ok(s) if s.app == AppState::Idle => {
                 writeln!(cx.out, "its app was removed: no new owner had signed it")?
             }
@@ -359,17 +373,33 @@ pub fn reset(cx: &mut Cx) -> Result<()> {
         return Ok(());
     }
     let start = cx.clock.now();
+    let mut last = s;
     loop {
         cx.clock.sleep(POLL);
         // It does not answer while it erases.
         match query(cx.link) {
             Ok(s) if s.ownership == Ownership::Unclaimed => break,
+            Ok(s) => {
+                // A reset that fails leaves the owners, but it may have erased the app.
+                let changed = (s.last_error, s.app) != (last.last_error, last.app);
+                if changed && stored_app_failed(&s) {
+                    warn(
+                        cx,
+                        &format!(
+                            "the reset may have failed; hold BOOT for 10 seconds again. {}",
+                            now(&s)
+                        ),
+                    )?;
+                }
+                last = s;
+            }
             Err(e) if !e.is_lost() => return Err(e.into()),
-            _ => {}
+            Err(_) => {}
         }
         ensure!(
             cx.clock.now().saturating_sub(start) < RESET_WAIT,
-            "the device was not reset; run `charm status` to see its state"
+            "the device was not reset. {}",
+            now(&last)
         );
     }
     writeln!(cx.out, "unclaimed")?;
@@ -466,6 +496,12 @@ fn commit(cx: &mut Cx, before: &Status, m: &Manifest) -> Result<()> {
     let s = query(cx.link)
         .map_err(anyhow::Error::from)
         .context("it is not known whether the app was installed; run `charm status` to see")?;
+    ensure!(
+        s.ownership != Ownership::Unclaimed || s.app != AppState::Idle || !stored_app_failed(&s),
+        "it is not known whether the app was installed: the device runs none after a storage error. Restart \
+         it, then run `charm status`. {}",
+        now(&s)
+    );
     // A claimed device moves its floor to our number, and keeps it there if the app is rolled
     // back. An unclaimed one leaves only the app to go by.
     let took = match s.ownership {
@@ -503,6 +539,12 @@ fn confirm(cx: &mut Cx, m: &Manifest) -> Result<()> {
                 .map_err(anyhow::Error::from)
                 .context("the app was installed, but the device stopped answering")?,
         };
+        ensure!(
+            s.app != AppState::Idle || !stored_app_failed(&s),
+            "the app was installed, but the device now runs none because it could not load it. \
+             Restart it, then run `charm status`. {}",
+            now(&s)
+        );
         ensure!(s.root == m.root(), "the app was rolled back. {}", now(&s));
         // Without this, a copy of the same app that ran before would look like success.
         ensure!(

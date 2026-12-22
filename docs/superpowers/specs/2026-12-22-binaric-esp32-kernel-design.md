@@ -177,6 +177,7 @@ leaves either the old or the new app complete.
 Execution uses the verified RAM copy, so flash cannot change underneath it. At every boot, the
 active manifest's signature (if claimed) and every cell hash are checked again. If that fails, the
 previous app is promoted as confirmed; if that fails too, the device idles.
+A flash read error is not such a failure: after a few retries the device idles and saves nothing.
 
 Claim, owner change and factory reset discard any pending manifest and partial upload. An owner
 change also drops the active or previous app if no key in the new set verifies it; if only the
@@ -274,12 +275,13 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 
 ## 12. Failure handling
 
-- The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For a
+- The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For an
   app that was already confirmed, RTC memory counts resets caused by a watchdog or panic (a panic
-  halts until the watchdog fires). Trial apps are not counted, and power-on, a commit or a rollback
-  zeroes the count. The third in a row
-  without 100 good ticks between them leaves the device idle, with USB working, until a new
-  commit, a factory reset or a power cycle.
+  halts until the watchdog fires). Trial apps are not counted. Only power-on, a commit, a rollback
+  or 10 minutes of continuous healthy running zero the count; confirmation and other restarts do
+  not, or an app that hangs again and again could prevent a factory reset. The third crash
+  leaves the device idle, with USB and BOOT working, until a new commit, a factory reset or a
+  power cycle.
 - Flash errors are reported and leave the previous state bank intact.
 - A missing codec, LED or touch controller is logged; that contract returns `EIO`.
 - `tools/install.sh` does the first install: it saves flash from 0 to 0x820000 (everything the

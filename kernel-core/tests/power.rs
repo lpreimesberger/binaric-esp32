@@ -185,11 +185,15 @@ fn rollback_from_a_damaged_app() {
 fn owner_change() {
     let base = Dev::running(1, 20).snapshot();
     let add = change(alice(), DEVICE, 21, &[alice().pk, bob().pk]);
-    both_happen(cut_everywhere(&base, |d| d.k.change_owners(&add), strictly));
+    both_happen(cut_everywhere(
+        &base,
+        |d| d.k.change_owners(&add, &mut 0),
+        strictly,
+    ));
     let replace = change(alice(), DEVICE, 21, &[bob().pk]);
     both_happen(cut_everywhere(
         &base,
-        |d| d.k.change_owners(&replace),
+        |d| d.k.change_owners(&replace, &mut 0),
         strictly,
     ));
 }
@@ -204,7 +208,7 @@ fn owner_change_cut_twice() {
         let mut d = Dev::on(base.clone());
         d.flash.0.borrow_mut().mutations = 0;
         d.flash.0.borrow_mut().cut_at = Some(first);
-        assert!(d.k.change_owners(&request).is_err());
+        assert!(d.k.change_owners(&request, &mut 0).is_err());
         let torn = d.snapshot();
         let once = Dev::on(torn.clone());
         for second in 0..once.mutations() {
@@ -334,7 +338,7 @@ fn a_lost_write_is_never_a_successful_claim() {
 fn a_lost_write_is_never_a_successful_owner_change() {
     let base = Dev::running(1, 20).snapshot();
     let request = change(alice(), DEVICE, 21, &[bob().pk]);
-    lose_every_write(&base, |d| d.k.change_owners(&request));
+    lose_every_write(&base, |d| d.k.change_owners(&request, &mut 0));
 }
 
 #[test]
@@ -350,4 +354,34 @@ fn a_lost_write_is_never_a_successful_commit() {
 fn a_lost_write_is_never_a_successful_reset() {
     // Without an app, so that `before` holds until the state is written.
     lose_every_write(&Dev::alices().snapshot(), |d| d.k.factory_reset());
+}
+
+/// Nor may a reset leave cells behind, or give up the owner before they are gone.
+#[test]
+fn a_lost_erase_is_never_a_successful_reset() {
+    let base = Dev::running(1, 20).snapshot();
+    let mut clean = Dev::on(base.clone());
+    clean.k.factory_reset().unwrap();
+    let mut failures = 0;
+    for n in 0..clean.mutations() {
+        let mut d = Dev::on(base.clone());
+        d.flash.0.borrow_mut().drop_at = Some(n);
+        let cells = (CELLS_BASE - STATE_BASE) as usize;
+        if d.k.factory_reset().is_err() {
+            failures += 1;
+            let blank = d.snapshot().mem[cells..].iter().all(|b| *b == 0xFF);
+            assert!(
+                blank || d.k.ownership() == Ownership::Claimed,
+                "mutation {n}"
+            );
+            d.k.factory_reset().unwrap();
+        }
+        let flash = d.snapshot();
+        assert!(
+            flash.mem[cells..].iter().all(|b| *b == 0xFF),
+            "mutation {n}"
+        );
+        assert_eq!(Dev::on(flash).k.ownership(), Ownership::Unclaimed);
+    }
+    assert!(failures >= 4, "two cells, a body and a header at least");
 }

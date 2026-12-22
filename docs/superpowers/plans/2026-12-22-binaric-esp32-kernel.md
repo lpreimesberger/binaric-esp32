@@ -1060,7 +1060,7 @@ impl<F: Flash> Kernel<F> {
     pub fn owners(&self) -> &[OwnerKey];
     pub fn last_error(&self) -> Option<Error>;
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
-    pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout>;
+    pub fn load(&mut self, arena: &mut [u8; ARENA], crashes: &mut u8) -> Option<Layout>;
     pub fn running(&self) -> Option<Manifest<'_>>;
 
     pub fn offer(&mut self, manifest: &[u8]) -> Result<u16>;   // bitmap of missing cells
@@ -1074,7 +1074,7 @@ impl<F: Flash> Kernel<F> {
 
     pub fn check_claim(&self, claim: &[u8]) -> Result<[u8; 8]>; // fingerprint; changes nothing
     pub fn accept_claim(&mut self, claim: &[u8]) -> Result<()>; // caller has seen BOOT pressed
-    pub fn change_owners(&mut self, change: &[u8]) -> Result<()>;
+    pub fn change_owners(&mut self, change: &[u8], crashes: &mut u8) -> Result<()>;
     pub fn factory_reset(&mut self) -> Result<()>;
 }
 ```
@@ -1090,7 +1090,7 @@ Rules that are easy to get wrong:
   7. `accept_claim` re-parses, requires `Unclaimed`, clears apps and pending, sets owners and floor, then `save_both`.
   8. `change_owners` checks device, signer, `seq > floor` and signature; drops any app the new set cannot verify, promoting a verifiable `prev`; drops pending; then `save_both`.
   9. `factory_reset` drops pending, runs `cells::erase_all`, then clears the state and calls `save_both`. This order means an unclaimed device never holds old cells.
-  10. `boot` counts a crash only if the app was confirmed **before** this boot. A normal boot, a commit and a rollback zero the counter. The idle state it causes is not persisted.
+  10. `boot` counts a crash only if the app was confirmed **before** this boot. Only power-on, a commit, a rollback and `HEALTHY_MS` of healthy running zero the counter. The idle state it causes is not persisted.
   11. `erase_all` skips blank slots, so an interrupted reset makes progress when repeated.
   12. `in_use` for `cells::write` covers active, previous **and** pending.
 
@@ -1140,7 +1140,7 @@ pub enum Action { None, Commit, ClaimRequested([u8; 8]), OwnersChanged }
 /// Upload buffer (32,704 bytes) plus claim progress. `now_ms` drives the timeouts.
 pub struct Session { /* .. */ }
 impl Session {
-    pub fn handle<F: Flash>(&mut self, k: &mut Kernel<F>, kind: u8, payload: &[u8], now_ms: u64,
+    pub fn handle<F: Flash>(&mut self, k: &mut Kernel<F>, crashes: &mut u8, kind: u8, payload: &[u8], now_ms: u64,
         reply: &mut [u8; MAX_PAYLOAD]) -> (usize, Action);
     pub fn claim_bytes(&self) -> Option<&[u8]>;
     pub fn finish_claim(&mut self, accepted: bool);
@@ -1215,7 +1215,7 @@ loop:                                      # one app lifetime
         BOOT held 10 s  -> factory_reset; restart outer
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
-        app.tick(..)    -> Ok: tick += 1, confirm() and zero the RTC counter at 100 good ticks,
+        app.tick(..)    -> Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
                            Err: app_failed(); if not rolled back, wait 1 s without blocking USB; restart outer
 ```

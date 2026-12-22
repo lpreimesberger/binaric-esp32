@@ -130,9 +130,14 @@ impl Board {
             }
         }
         let mut reply = [0; MAX_PAYLOAD];
-        let (mut n, action) = self
-            .s
-            .handle(&mut self.d.k, kind, payload, self.now, &mut reply);
+        let (mut n, action) = self.s.handle(
+            &mut self.d.k,
+            &mut self.d.crashes,
+            kind,
+            payload,
+            self.now,
+            &mut reply,
+        );
         match action {
             Action::None => {}
             Action::Commit => {
@@ -164,7 +169,8 @@ impl Board {
             self.now += 10;
             if self.reset_at.is_some_and(|t| self.now >= t) {
                 self.reset_at = None;
-                self.d.k.factory_reset().unwrap();
+                // As in the firmware, a failed reset is shown and left for the user to repeat.
+                let _ = self.d.k.factory_reset();
                 self.s.reset();
                 self.restart_app();
             }
@@ -202,6 +208,7 @@ impl Board {
         }) {
             Ok((_, _, next)) => {
                 self.app = (next, good + 1);
+                self.d.k.healthy(self.now, &mut self.d.crashes);
                 if good + 1 == 100 {
                     self.d.k.confirm().unwrap();
                 }
@@ -575,6 +582,118 @@ fn a_corrupt_device_says_so() {
     has(&c.status(), &["state: corrupt\n"]);
     failed(c.push(2, Some(&key(1))), &["corrupt", "charm reset"]);
     failed(c.claim(&[&key(1)]), &["corrupt"]);
+}
+
+// Flash that fails.
+
+/// Runs a command, and `f` on the board after the first reply to a request of type `kind`.
+fn after(
+    c: &Cable,
+    kind: u8,
+    f: impl FnOnce(&mut Board),
+    command: impl FnOnce(&mut Cx) -> anyhow::Result<()>,
+) -> Said {
+    struct Hook<'a, F>(&'a mut dyn charm::link::Transport, Cable, u8, Option<F>);
+    impl<F: FnOnce(&mut Board)> charm::link::Transport for Hook<'_, F> {
+        fn request(&mut self, kind: u8, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+            let r = self.0.request(kind, payload);
+            if kind == self.2 {
+                if let Some(f) = self.3.take() {
+                    self.1.set(f);
+                }
+            }
+            r
+        }
+    }
+    c.command(|cx| {
+        command(&mut Cx {
+            link: &mut Hook(cx.link, c.clone(), kind, Some(f)),
+            clock: cx.clock,
+            out: cx.out,
+        })
+    })
+}
+/// The app restarts, but flash cannot be read.
+fn unreadable(b: &mut Board) {
+    b.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    b.restart_app();
+    b.d.flash.0.borrow_mut().fail_reads = 0;
+}
+fn two(key: Option<BundleKeyFile>) -> Push {
+    Push {
+        app: pack(&four_cells(2), Some("root"), &[]).unwrap(),
+        key,
+        save_manifest: None,
+        raw_manifest: None,
+    }
+}
+
+/// The device idles, but it still has the app, so this is no rollback.
+#[test]
+fn an_app_that_cannot_be_read_is_not_called_rolled_back() {
+    for (c, k) in [(in_use(), Some(key(1))), (blank(), None)] {
+        let p = two(k);
+        let (out, r) = after(&c, COMMIT, unreadable, |cx| commands::push(cx, &p));
+        let e = r.unwrap_err();
+        has(&e, &["was installed", "could not load", "runs no app"]);
+        assert!(!e.contains("rolled back"), "{out}{e}");
+        c.set(|b| b.restart_app());
+        assert_eq!(c.answer(), Some(112));
+    }
+}
+
+/// With no floor and no running app, an unclaimed device gives nothing to go by.
+#[test]
+fn a_lost_commit_to_an_unreadable_unclaimed_device_is_unknown() {
+    let c = blank();
+    c.fault(COMMIT, 0, Fault::LoseReply);
+    let p = two(None);
+    let said = after(&c, COMMIT, unreadable, |cx| commands::push(cx, &p));
+    failed(said, &["not known whether", "Restart"]);
+}
+
+#[test]
+fn an_app_that_cannot_be_read_is_not_called_removed() {
+    let c = in_use();
+    let keys = [public(&key(1)), public(&key(2))];
+    let (out, r) = after(&c, END, unreadable, |cx| {
+        commands::owners(cx, &key(1), &keys)
+    });
+    r.unwrap();
+    has(
+        &out,
+        &["2 owner key(s)", "warning: it runs no app now", "restart"],
+    );
+    assert!(!out.contains("was removed"), "{out}");
+    c.set(|b| b.restart_app());
+    assert_eq!(c.answer(), Some(111));
+}
+
+/// A failed reset leaves the device owned, and the user must know to repeat it.
+#[test]
+fn a_failed_reset_is_noticed_and_can_be_repeated() {
+    let broken = || {
+        let c = in_use();
+        c.set(|b| {
+            b.reset_at = Some(b.now + 5000);
+            let mut flash = b.d.flash.0.borrow_mut();
+            flash.drop_at = Some(flash.mutations + 1); // the second sector is not erased
+        });
+        c
+    };
+    let c = broken();
+    let (out, r) = c.command(commands::reset);
+    has(&r.unwrap_err(), &["was not reset", "claimed", "no app"]);
+    has(&out, &["warning: the reset may have failed; hold BOOT"]);
+    assert_eq!(out.matches("warning").count(), 1, "{out}");
+    assert!(!out.contains("\nunclaimed\n"), "{out}");
+
+    let c = broken();
+    let again = |b: &mut Board| b.reset_at = Some(b.now + 60_000);
+    // Holds BOOT again once the first attempt is over.
+    c.set(|b| b.run(6000));
+    c.set(again);
+    worked(c.command(commands::reset), &["\nunclaimed\n"]);
 }
 
 // Sequence numbers.
