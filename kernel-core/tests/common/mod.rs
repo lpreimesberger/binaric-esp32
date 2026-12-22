@@ -19,6 +19,8 @@ pub struct SimFlash {
     pub land: Option<usize>,
     /// The next mutation fails without effect, and the flash goes on working.
     pub fail_next: bool,
+    /// Mutation number `n` reports success without effect, like a worn chip.
+    pub drop_at: Option<usize>,
     pub bytes_read: usize,
     pub largest_read: usize,
 }
@@ -33,6 +35,7 @@ impl SimFlash {
             dead: false,
             land: None,
             fail_next: false,
+            drop_at: None,
             bytes_read: 0,
             largest_read: 0,
         }
@@ -41,6 +44,7 @@ impl SimFlash {
         self.dead = false;
         self.cut_at = None;
         self.land = None;
+        self.drop_at = None;
         self.mutations = 0;
     }
     fn at(off: u32) -> usize {
@@ -53,6 +57,9 @@ impl SimFlash {
         }
         let n = self.mutations;
         self.mutations += 1;
+        if self.drop_at == Some(n) {
+            return Ok(0);
+        }
         if self.cut_at == Some(n) {
             self.dead = true;
             return Ok(self.land.unwrap_or(len / 2).min(len));

@@ -245,6 +245,22 @@ fn an_app_that_breaks_the_policy_is_not_installed() {
     assert_eq!(d.k.app_state(), AppState::Idle);
 }
 
+/// A cell that did not reach the flash stays missing, so it can be sent again.
+#[test]
+fn a_cell_lost_by_the_flash_is_still_missing() {
+    let mut d = Dev::alices();
+    let c = counter(1);
+    d.k.offer(&c.manifest(Some(alice()), 20)).unwrap();
+    d.k.put_cell(&c.cells[0].1).unwrap();
+    let header = d.mutations() + 2; // after one erase and the words
+    d.flash.0.borrow_mut().drop_at = Some(header);
+    assert_eq!(d.k.put_cell(&c.cells[1].1), Err(Error::Flash));
+    assert_eq!(d.commit(), Err(Error::MissingCells));
+    d.k.put_cell(&c.cells[1].1).unwrap();
+    d.commit().unwrap();
+    assert_eq!(d.answer(), Some(1));
+}
+
 /// A cell can go bad between the upload and the commit.
 #[test]
 fn a_commit_reads_the_cells_again() {

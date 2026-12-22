@@ -410,3 +410,23 @@ fn an_interrupted_erase_all_makes_progress() {
     }
     assert!(all_blank(&f));
 }
+
+/// A worn chip can report success for a write that did nothing.
+#[test]
+fn a_write_that_did_not_land_is_an_error() {
+    let b = blob(1, 5_001); // two sectors, and a last word that is written on its own
+    let e = entry(1, &b);
+    let mut clean = SimFlash::new();
+    put(&mut clean, &b);
+    assert_eq!(clean.mutations, 5); // 2 erases, the words, the last word, the header
+    for n in 0..clean.mutations {
+        let mut f = SimFlash::new();
+        f.drop_at = Some(n);
+        // The slot was blank already, so a lost erase does no harm.
+        let want = if n < 2 { Ok(()) } else { Err(Error::Flash) };
+        assert_eq!(write(&mut f, &e, &b, |_| false), want, "mutation {n}");
+        assert_eq!(holds(&mut f, &b), want.is_ok(), "mutation {n}");
+        write(&mut f, &e, &b, |_| false).unwrap();
+        assert!(holds(&mut f, &b), "retry after mutation {n}");
+    }
+}

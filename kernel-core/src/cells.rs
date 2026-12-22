@@ -39,14 +39,17 @@ fn read_header(f: &mut impl Flash, slot: u32) -> Result<[u8; HEAD]> {
 /// The slot whose header and content both match `e`. Damaged copies are passed over.
 pub fn find(f: &mut impl Flash, e: &Entry) -> Result<Option<u32>> {
     let len = cell_len(e)?;
-    // Comparing whole headers means no length from flash is ever used.
-    let want = header(e);
     for slot in 0..SLOTS {
-        if read_header(f, slot)? == want && content_hash(f, slot, len)? == e.blob_hash {
+        if holds(f, slot, e, len)? {
             return Ok(Some(slot));
         }
     }
     Ok(None)
+}
+
+/// `len` must come from `cell_len`. Comparing whole headers means no length from flash is used.
+fn holds(f: &mut impl Flash, slot: u32, e: &Entry, len: usize) -> Result<bool> {
+    Ok(read_header(f, slot)? == header(e) && content_hash(f, slot, len)? == e.blob_hash)
 }
 
 /// `len` must come from `cell_len`.
@@ -77,7 +80,8 @@ pub fn read(f: &mut impl Flash, slot: u32, e: &Entry, out: &mut [u8]) -> Result<
 /// Stores `bytes` after checking them against `e`; does nothing if the cell is present.
 ///
 /// Never touches a slot whose blob_hash is `in_use`, unless that slot carries `e.blob_hash`
-/// itself and is damaged. `Error::Flash` if no slot is left.
+/// itself and is damaged. `Error::Flash` if no slot is left, or if reading the cell back shows
+/// that it did not land.
 pub fn write(
     f: &mut impl Flash,
     e: &Entry,
@@ -94,7 +98,8 @@ pub fn write(
     if find(f, e)?.is_some() {
         return Ok(());
     }
-    let base = base(pick_slot(f, e, in_use)?);
+    let slot = pick_slot(f, e, in_use)?;
+    let base = base(slot);
     for off in (0..(HEAD + len) as u32).step_by(SECTOR as usize) {
         f.erase_sector(base + off)?;
     }
@@ -108,7 +113,8 @@ pub fn write(
         last[..tail.len()].copy_from_slice(tail);
         f.write(body + words.len() as u32, &last)?;
     }
-    f.write(base, &header(e)) // last, so a header means the body was finished
+    f.write(base, &header(e))?; // last, so a header means the body was finished
+    holds(f, slot, e, len)?.then_some(()).ok_or(Error::Flash)
 }
 
 /// Call only when `find` fails: a slot that already carries the hash is then damaged, and
