@@ -4,6 +4,7 @@
     source ~/export-esp.sh          # for xtensa-esp32s3-elf-objdump
     tools/stack.py firmware/target/xtensa-esp32s3-none-elf/release/NAME main
     tools/stack.py ELF verify --max 20000 --allow-indirect
+    tools/stack.py ELF --realigned
 
 FUNCTION is a symbol, or a part of exactly one demangled name. For each one this prints the
 deepest chain of calls, with the frame size in bytes of every function in it.
@@ -19,6 +20,11 @@ What it cannot see is printed under the result, and has to be added by hand:
   - interrupts, which run on the same stack;
   - calls into Rust panics. They do not return, so they are left out, and so is what the panic
     handler itself uses.
+
+--realigned looks for a compiler bug instead. In a function with a local that needs more than
+16-byte alignment, esp rustc 1.100 (LLVM 23.1.2) moves the stack pointer up but still reads
+stack-passed arguments at their old offsets. This lists every function that moves its stack pointer
+like that, and fails if one of them also uses the memory where its caller put arguments.
 
 Exit status: 1 if a result is over --max, or is incomplete because of indirect calls or recursion
 and --allow-indirect is not given. Check the method against a painted stack on the board."""
@@ -162,10 +168,28 @@ class Image:
         return self.memo[f]
 
 
+def realigned(functions):
+    """[(name, addresses of its uses of stack arguments)] for each function that moves its a1."""
+    found = []
+    for name, body in functions.values():
+        if not body or body[0][1] != "entry":
+            continue  # assembly, or constants shown as code
+        frame = int(body[0][2][1], 0)
+        moves = any(op in ("add", "addi", "addmi", "sub", "and", "mov") and a[0] == "a1" for _, op, a in body)
+        if moves:
+            # Loads, stores and address calculations at or past the end of the frame.
+            uses = [f"{at:x}" for at, op, a in body
+                    if len(a) == 3 and a[1] == "a1" and re.match(r"[ls]\d|addm?i", op)
+                    and int(a[2], 0) >= frame]
+            found.append((name, uses))
+    return found
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("elf")
-    p.add_argument("function", nargs="+")
+    p.add_argument("function", nargs="*")
+    p.add_argument("--realigned", action="store_true", help="look for the compiler bug above")
     p.add_argument("--max", type=int, metavar="BYTES", help="fail if a function needs more")
     p.add_argument("--allow-indirect", action="store_true",
                    help="do not fail when the result is incomplete")
@@ -173,6 +197,13 @@ def main():
     sys.setrecursionlimit(10_000)
     failed = False
     image = Image(args.elf)
+    if args.realigned:
+        for name, uses in realigned(image.functions):
+            print(f"{'BROKEN' if uses else 'realigned'}  {name[:100]}  {' '.join(uses)}")
+            failed |= bool(uses)
+        print(f"{len(image.functions)} functions checked")
+    elif not args.function:
+        p.error("name a function, or use --realigned")
     for name in args.function:
         image.reset()
         total, chain = image.deepest(image.find(name))
