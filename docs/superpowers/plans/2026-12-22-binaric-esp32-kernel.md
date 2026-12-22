@@ -177,8 +177,13 @@ pub trait Flash {
     fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()>;
     fn erase_sector(&mut self, off: u32) -> Result<()>;
     fn write(&mut self, off: u32, bytes: &[u8]) -> Result<()>;
+    /// `Ok` only if the chip answers right now. A chip that lost its connection can read as all
+    /// 0xFF and ignore writes, without any error. So read something known not to be blank, the
+    /// same way `read` does and past any cache, and compare it.
+    fn alive(&mut self) -> Result<()>;
 }
 ```
+(`alive` was added after Task 7. The listings of Tasks 1 and 4 below predate it; the code wins.)
 
 - [ ] **Step 3: Simulated flash with power cuts**
 
@@ -1204,6 +1209,7 @@ Run: `timeout 110 cargo test --workspace && timeout 110 cargo clippy --workspace
 - [ ] **Step 1: Copy the base.** From `$BINARIC/firmware/esp32s3`: `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `.cargo/config.toml`, **`.cargo/esp-config.toml`** (the build fails without it), and `patches/`. Point `binaric-embed` at the pinned git revision, add `kernel-core = { path = "../kernel-core" }` and `esp-storage = { version = "0.10.0", features = ["esp32s3"] }`, and remove `embedded-sdmmc`.
 - [ ] **Step 2: Extract drivers.** Move the LCD, touch, codec, audio, LED and `EmbedHost` code from `$BINARIC/firmware/esp32s3/src/bin/main.rs` to `src/board.rs`. Drop the SD card, demo apps, OTA code and event watchers. A failed codec or touch controller must log and make its contract return `EIO`, not halt. A failed display still halts: claiming needs it. Add the 2-second tick deadline (§8): every contract and every internal wait checks it, samples BOOT, and returns `EIO` once it has passed; the run loop then treats the tick as failed.
 - [ ] **Step 3: Flash adapter** over `FlashStorage::{read_nor, write_nor, erase}`. Refuse any offset outside `STATE_BASE..CELLS_END`, so a kernel bug cannot overwrite the kernel. Handle `esp-storage`'s alignment rules with a small word-aligned bounce buffer.
+  `alive()` reads the first word at `0x10000` and returns `Error::Flash` unless its first byte is `0xE9`, the magic of the kernel image. It must use the same `read_nor` path as `read`, not the memory-mapped cache, which would answer even if the chip does not, and it must not remember an earlier result. Clear the buffer to 0 before every read. This is the only access outside the range, and no write or erase gets such an exception. The kernel relies on it before it believes that flash is blank (spec §5.1), so never stub it with `Ok(())`.
 - [ ] **Step 4: USB and screens.** `usb.rs`: feed available bytes to `Decoder` without blocking; once a frame has started, keep reading for at most 200 ms. `println!` and replies share the port, so write each frame whole from the main loop. `ui.rs`: idle screen (ownership, app state), claim prompt with fingerprint, reset countdown, corrupt notice.
 - [ ] **Step 5: Run loop**
 
@@ -1238,7 +1244,8 @@ why the Decoder gets a limited number of bytes per pass.
 
 The button is active low on GPIO0. The app pauses while a prompt is on screen, and restarts from
 tick 0 afterwards so it can redraw. Erasing all cell slots takes longer than the watchdog, so
-`factory_reset` needs a feed: give the flash adapter an `on_erase` hook that feeds it.
+`factory_reset` needs a feed: give the flash adapter a hook that feeds it after every erase
+and every `alive()`: a reset also reads all the slots twice.
 
 Memory: `fips204` keeps at least 94 KiB on the stack during an ML-DSA-87 check, and the images
 (about 34 KB) are on the stack at the same time. So:

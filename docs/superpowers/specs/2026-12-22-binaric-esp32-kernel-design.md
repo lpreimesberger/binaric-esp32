@@ -141,7 +141,14 @@ writes the new snapshot there, header last. The valid bank with the highest gene
   winning bank writes the second bank before doing anything else. Every write, including that
   second one, uses the next generation number; all but the first of a pair write the flag clear.
 - No valid bank, and both 64-byte headers blank (all 0xFF): fresh, so unclaimed. The kernel
-  immediately writes a valid unclaimed snapshot to both banks.
+  immediately writes a valid unclaimed snapshot to both banks. Only a boot may conclude this. If
+  the banks are blank when the state is reloaded after a failed write, the state was lost or
+  cannot be read, and the device locks as unreadable (below).
+- A flash chip that does not answer reads as all 0xFF and ignores writes, without an error. So a
+  bank counts as blank or damaged only after three reads that agree, with proof before, between
+  and after them that the chip answers: the flash adapter reads a place that is never blank, the
+  magic byte 0xE9 of the kernel image at 0x10000. Without that proof the bank is unreadable. This
+  also keeps an older bank from winning because the newer one was not heard.
 - No valid bank, and any header not blank (including partly written): **corrupt**. Power loss in
   the short first-boot write can cause this; a factory reset clears it. The device runs nothing and accepts nothing
   except a factory reset. It must never fall back to unclaimed.
@@ -155,7 +162,8 @@ A slot is a 64-byte header (magic `BCEL`, len, blob_hash, zeros) followed by the
 header is written last. A cell counts as present only if its content hashes to `blob_hash`.
 
 A slot is free when neither the active, previous nor pending manifest references it. At most
-3 x 16 = 48 slots are in use, so 64 never run out and no compaction is needed.
+3 x 16 = 48 slots are in use, so 64 never run out and no compaction is needed. Before a slot is
+erased its header is read again, with the same proof that the chip answers (§5.1).
 
 ## 6. Update flow
 
@@ -183,6 +191,7 @@ Execution uses the verified RAM copy, so flash cannot change underneath it. At e
 active manifest's signature (if claimed) and every cell hash are checked again. If that fails, the
 previous app is promoted as confirmed; if that fails too, the device idles.
 A flash read error is not such a failure: after a few retries the device idles and saves nothing.
+Any other failure must show twice, with proof in between that the chip answers (§5.1).
 
 Claim, owner change and factory reset discard any pending manifest and partial upload. An owner
 change also drops the active or previous app if no key in the new set verifies it; if only the
@@ -205,8 +214,9 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
   countdown. It works in every state, also while a claim waits, and neither the hold nor
   letting go early accepts the claim. It erases all cell slots first, then writes an unclaimed
   snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
-  app; hold again to finish. The erase feeds the watchdog after every sector and skips slots that
-  are already blank. There is no USB command for this.
+  app; hold again to finish. The erase feeds the watchdog after every sector and skips sectors
+  that are already blank. Then it checks that all of them are blank and, before and after that
+  check, that the chip answers (§5.1); otherwise the reset fails. There is no USB command for this.
 - The button is debounced for 30 ms. After a restart, or a gap of over a second between two
   samples, a hold starts again and a press needs a new release first.
 - **Lost keys**: the backup is a second owner key. With all keys lost, factory reset is the
@@ -283,6 +293,8 @@ charm reset   [--port P]
 - What the device says about itself is not trusted. `push` signs for `--board` (default `fnk0104`)
   and `owners` for `--device` (the 12 hex digits `status` prints), and both refuse if the device
   reports another. `owners` prints the device id and the key ids of the new set.
+- `claim` ends by printing the device id and asks the user to note it: `owners --device` needs the
+  id from a moment when the connection was trusted.
 - Everything printed, log text and errors included, passes one filter that escapes control,
   bidirectional and other non-printable characters except newline and tab.
 - If the device could not read its state (§5.1), `charm` advises a restart, not a factory reset.
@@ -320,7 +332,8 @@ reclaimed bootloader RAM (about 72 KiB). The real peak is measured on the board.
 
 **On the PC**, `kernel-core` tests against simulated NOR flash cover: every byte of a manifest
 tampered; wrong key, wrong board and replay; a power cut at every erase and program step of
-claim, push, owner change and reset; corrupt state never becoming unclaimed; trial rollback; and
+claim, push, owner change and reset; a chip that stops answering at every flash operation of
+those and of a boot; corrupt state never becoming unclaimed; trial rollback; and
 slot reuse over 200 updates; and a manifest or cell upload left pending across a claim, an owner
 change and a reset.
 
