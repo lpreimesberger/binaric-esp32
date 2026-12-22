@@ -6,6 +6,7 @@ use crate::{Error, Result};
 
 pub const BANK: usize = 32 * 1024;
 const HEAD: usize = 64; // magic, format, generation, body length, BLAKE3 at 16..48, zeros
+const MAX_TRIAL: u8 = 3;
 const FIXED: usize = 12; // seq_floor u32, trial u8, owners u8, active len u16, prev len u16, unsynced u8, 0
 
 /// A stored manifest, or nothing when empty.
@@ -103,7 +104,7 @@ fn valid_end(buf: &[u8]) -> Option<usize> {
     let ok = owners <= MAX_OWNERS
         && active <= MAX_MANIFEST
         && prev <= MAX_MANIFEST
-        && b[4] <= 3
+        && b[4] <= MAX_TRIAL
         && b.len() == (FIXED + owners * PK_LEN + active + prev).next_multiple_of(4);
     ok.then_some(end)
 }
@@ -211,6 +212,9 @@ impl State {
     }
 
     fn write(&mut self, f: &mut impl Flash, buf: &mut [u8], unsynced: bool) -> Result<()> {
+        if self.trial > MAX_TRIAL {
+            return Err(Error::Malformed); // `valid_end` would reject the bank
+        }
         // u32::MAX is never written, because `valid_end` rejects it.
         let generation = self
             .generation

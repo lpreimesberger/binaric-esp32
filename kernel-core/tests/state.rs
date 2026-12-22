@@ -279,3 +279,20 @@ fn oversized_values_are_refused_and_change_nothing() {
     assert_eq!(s.active.set(&[2; MAX_MANIFEST + 1]), Err(Error::Malformed));
     assert_eq!(s.active.get(), &[1; 3]);
 }
+
+/// `load` rejects such a bank, so writing it would lose the device's state.
+#[test]
+fn an_unloadable_trial_count_is_never_written() {
+    let mut f = one_bank();
+    let mut s = load(&mut f).1;
+    let mut buf = vec![0; BANK];
+    for trial in [4, u8::MAX] {
+        s.trial = trial;
+        assert_eq!(s.save(&mut f, &mut buf), Err(Error::Malformed));
+        assert_eq!(s.save_both(&mut f, &mut buf), Err(Error::Malformed));
+    }
+    assert_eq!(f.mutations, 0);
+    s.trial = 3;
+    s.save(&mut f, &mut buf).unwrap();
+    assert_eq!(load(&mut f).1.trial, 3);
+}

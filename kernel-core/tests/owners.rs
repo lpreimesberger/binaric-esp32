@@ -40,7 +40,9 @@ fn claim_rejects_bad_shapes() {
         bad(&b);
     };
     edit(&|b| b.push(0)); // trailing byte
-    edit(&|b| b[0] = b'X'); // magic
+    for i in 0..4 {
+        edit(&|b| b[i] ^= 1); // magic
+    }
     edit(&|b| b[4] = 2); // format
     for i in [6, 7, 12, 13, 14, 15] {
         edit(&|b| b[i] = 1); // reserved
