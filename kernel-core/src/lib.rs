@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod flash;
+pub mod manifest;
+pub mod sig;
 
 /// Also the wire result codes (§9); 0 is success. Never renumber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -80,3 +80,47 @@ impl Flash for SimFlash {
         }
     }
 }
+
+use fips204::ml_dsa_87;
+use fips204::traits::{SerDes, Signer};
+use kernel_core::manifest::{encode_body, Entry};
+
+pub const BOARD: [u8; 8] = *b"fnk0104\0";
+
+pub struct Key {
+    pub pk: [u8; 2592],
+    sk: ml_dsa_87::PrivateKey,
+}
+impl Key {
+    pub fn new() -> Self {
+        let (pk, sk) = ml_dsa_87::try_keygen().unwrap();
+        Self {
+            pk: pk.into_bytes(),
+            sk,
+        }
+    }
+    pub fn sign(&self, msg: &[u8], ctx: &[u8]) -> Vec<u8> {
+        self.sk.try_sign(msg, ctx).unwrap().to_vec()
+    }
+}
+
+pub fn entry(n: u8, blob: &[u8]) -> Entry {
+    Entry {
+        core_hash: [n; 32],
+        blob_hash: kernel_core::hash(blob),
+        len: blob.len() as u32,
+    }
+}
+
+/// Signed by `key`, or unsigned when `None`. The root is the last entry.
+pub fn manifest(key: Option<&Key>, seq: u32, target: [u8; 8], entries: &[Entry]) -> Vec<u8> {
+    let mut out = vec![0; 8192];
+    let root = entries.last().unwrap().core_hash;
+    let n = encode_body(&mut out, key.map(|k| &k.pk), target, seq, &root, entries).unwrap();
+    out.truncate(n);
+    if let Some(k) = key {
+        let sig = k.sign(&out, kernel_core::manifest::CTX);
+        out.extend(sig);
+    }
+    out
+}
