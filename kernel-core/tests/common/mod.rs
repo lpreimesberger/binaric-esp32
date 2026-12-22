@@ -1,6 +1,12 @@
 #![allow(dead_code)]
+use kernel_core::app::{App, Layout, ARENA};
 use kernel_core::flash::*;
+use kernel_core::kernel::*;
+use kernel_core::state::BANK;
 use kernel_core::{Error, Hash, Result};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// Covers the state and cell partitions. `cut_at = Some(n)` tears mutation number `n`
 /// (half of it lands, or `land` bytes), then every operation fails until `power_on`.
@@ -11,6 +17,8 @@ pub struct SimFlash {
     pub cut_at: Option<usize>,
     pub dead: bool,
     pub land: Option<usize>,
+    /// The next mutation fails without effect, and the flash goes on working.
+    pub fail_next: bool,
     pub bytes_read: usize,
     pub largest_read: usize,
 }
@@ -24,6 +32,7 @@ impl SimFlash {
             cut_at: None,
             dead: false,
             land: None,
+            fail_next: false,
             bytes_read: 0,
             largest_read: 0,
         }
@@ -39,7 +48,7 @@ impl SimFlash {
     }
     /// Returns how many of `len` bytes land.
     fn mutate(&mut self, len: usize) -> Result<usize> {
-        if self.dead {
+        if self.dead || std::mem::take(&mut self.fail_next) {
             return Err(Error::Flash);
         }
         let n = self.mutations;
@@ -94,7 +103,7 @@ use fips204::ml_dsa_87;
 use fips204::traits::{SerDes, Signer};
 use kernel_core::manifest::{encode_body, Entry};
 use kernel_core::owners::{encode_change, encode_claim, MAX_CHANGE, MAX_CLAIM, OWNERS_CTX};
-use kernel_core::sig::OwnerKey;
+use kernel_core::sig::{key_id, OwnerKey};
 
 pub const BOARD: [u8; 8] = *b"fnk0104\0";
 
@@ -254,5 +263,176 @@ impl binaric_embed::EmbedHost for Host {
     fn touch_read(&mut self, _: u16) -> (bool, i64, i64, i64, i64) {
         self.calls.push("touch");
         (true, 0, 0, 0, 0)
+    }
+}
+
+/// Flash the test can still reach while a kernel owns it.
+#[derive(Clone)]
+pub struct Shared(pub Rc<RefCell<SimFlash>>);
+
+impl Flash for Shared {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()> {
+        self.0.borrow_mut().read(off, buf)
+    }
+    fn erase_sector(&mut self, off: u32) -> Result<()> {
+        self.0.borrow_mut().erase_sector(off)
+    }
+    fn write(&mut self, off: u32, bytes: &[u8]) -> Result<()> {
+        self.0.borrow_mut().write(off, bytes)
+    }
+}
+
+/// Making keys is slow, so every test in a binary shares these.
+pub fn keys() -> &'static [Key; 3] {
+    static KEYS: OnceLock<[Key; 3]> = OnceLock::new();
+    KEYS.get_or_init(|| std::array::from_fn(|_| Key::new()))
+}
+pub fn alice() -> &'static Key {
+    &keys()[0]
+}
+pub fn bob() -> &'static Key {
+    &keys()[1]
+}
+pub fn stranger() -> &'static Key {
+    &keys()[2]
+}
+
+/// A board, driven the way the firmware's run loop does it.
+pub struct Dev {
+    pub flash: Shared,
+    pub k: Box<Kernel<Shared>>,
+    pub arena: Box<[u8; ARENA]>,
+    pub layout: Option<Layout>,
+    /// The RTC crash counter.
+    pub crashes: u8,
+    pub booted: Result<Booted>,
+}
+
+/// Everything about a device that must survive a power cut in one piece.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub ownership: Ownership,
+    pub owners: Vec<[u8; 8]>,
+    pub floor: u32,
+    pub app: AppState,
+    /// What the loaded app computes, which tells the apps apart.
+    pub answer: Option<i64>,
+}
+
+impl Dev {
+    fn kernel(flash: &Shared) -> Box<Kernel<Shared>> {
+        let config = Config {
+            target: BOARD,
+            device_id: DEVICE,
+        };
+        Box::new(Kernel::new(flash.clone(), config))
+    }
+    /// Powers up a board that has this flash.
+    pub fn on(mut flash: SimFlash) -> Self {
+        flash.power_on();
+        let flash = Shared(Rc::new(RefCell::new(flash)));
+        let mut d = Self {
+            k: Self::kernel(&flash),
+            flash,
+            arena: vec![0; ARENA].into_boxed_slice().try_into().unwrap(),
+            layout: None,
+            crashes: 0,
+            booted: Err(Error::Corrupt),
+        };
+        d.reset(false);
+        d
+    }
+    pub fn blank() -> Self {
+        Self::on(SimFlash::new())
+    }
+    /// A device owned by Alice, with floor 10.
+    pub fn alices() -> Self {
+        let mut d = Self::blank();
+        d.k.accept_claim(&claim(10, &[alice().pk])).unwrap();
+        d
+    }
+    /// Alice's device with a confirmed `counter(n)` of this sequence number.
+    pub fn running(n: i64, seq: u32) -> Self {
+        let mut d = Self::alices();
+        d.push_counter(n, seq).unwrap();
+        d.k.confirm().unwrap();
+        d
+    }
+    /// Restarts the chip: RAM is lost, but not the crash counter.
+    pub fn reset(&mut self, abnormal: bool) {
+        self.k = Self::kernel(&self.flash);
+        self.booted = self.k.boot(abnormal, &mut self.crashes);
+        self.load();
+    }
+    pub fn load(&mut self) -> bool {
+        self.layout = self.k.load(&mut self.arena);
+        self.layout.is_some()
+    }
+    pub fn fill(&mut self, m: &[u8], c: &Cells) -> Result<()> {
+        let missing = self.k.offer(m)?;
+        for (i, (_, b)) in c.cells.iter().enumerate() {
+            if missing & (1 << i) != 0 {
+                self.k.put_cell(b)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn commit(&mut self) -> Result<()> {
+        let r = self.k.commit(&mut self.arena, &mut self.crashes);
+        match r {
+            Ok(l) => self.layout = Some(l),
+            Err(_) => {
+                self.load();
+            }
+        }
+        r.map(|_| ())
+    }
+    pub fn push(&mut self, m: &[u8], c: &Cells) -> Result<()> {
+        self.fill(m, c)?;
+        self.commit()
+    }
+    /// Pushes `counter(n)`, signed by Alice.
+    pub fn push_counter(&mut self, n: i64, seq: u32) -> Result<()> {
+        let c = counter(n);
+        self.push(&c.manifest(Some(alice()), seq), &c)
+    }
+    /// The result of one tick of the app now in memory.
+    pub fn answer(&self) -> Option<i64> {
+        let app = App::validate(&self.arena[..], self.layout.as_ref()?, &self.k.running()?);
+        let mut scratch = Box::new(binaric_embed::VmScratch::<160, 1024>::new());
+        let r = app.unwrap().tick(&mut Host::default(), &mut scratch, 0, 0);
+        Some(r.unwrap().2)
+    }
+    /// Loads the app again, then asks it.
+    pub fn reloaded(&mut self) -> Option<i64> {
+        self.load();
+        self.answer()
+    }
+    pub fn view(&self) -> View {
+        View {
+            ownership: self.k.ownership(),
+            owners: self.k.owners().iter().map(key_id).collect(),
+            floor: self.k.seq_floor(),
+            app: self.k.app_state(),
+            answer: self.answer(),
+        }
+    }
+    pub fn mutations(&self) -> usize {
+        self.flash.0.borrow().mutations
+    }
+    pub fn snapshot(&self) -> SimFlash {
+        self.flash.0.borrow().clone()
+    }
+    /// Flips one bit in the first stored copy of `bytes`.
+    pub fn damage(&self, bytes: &[u8]) {
+        let mem = &mut self.flash.0.borrow_mut().mem;
+        let at = mem.windows(bytes.len()).position(|w| w == bytes).unwrap();
+        mem[at + bytes.len() / 2] ^= 1;
+    }
+    /// Damages both state banks.
+    pub fn corrupt(&self) {
+        let mem = &mut self.flash.0.borrow_mut().mem;
+        mem[100] ^= 1;
+        mem[BANK + 100] ^= 1;
     }
 }

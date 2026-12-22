@@ -4,6 +4,7 @@
 pub mod app;
 pub mod cells;
 pub mod flash;
+pub mod kernel;
 pub mod manifest;
 pub mod owners;
 pub mod sig;
