@@ -84,6 +84,8 @@ impl Flash for SimFlash {
 use fips204::ml_dsa_87;
 use fips204::traits::{SerDes, Signer};
 use kernel_core::manifest::{encode_body, Entry};
+use kernel_core::owners::{encode_change, encode_claim, MAX_CHANGE, MAX_CLAIM, OWNERS_CTX};
+use kernel_core::sig::OwnerKey;
 
 pub const BOARD: [u8; 8] = *b"fnk0104\0";
 
@@ -122,5 +124,25 @@ pub fn manifest(key: Option<&Key>, seq: u32, target: [u8; 8], entries: &[Entry])
         let sig = k.sign(&out, kernel_core::manifest::CTX);
         out.extend(sig);
     }
+    out
+}
+
+/// A MAC, then the two zero bytes of §4.2.
+pub const DEVICE: [u8; 8] = [0x24, 0x6f, 0x28, 1, 2, 3, 0, 0];
+
+pub fn claim(min_seq: u32, keys: &[OwnerKey]) -> Vec<u8> {
+    let mut out = vec![0; MAX_CLAIM];
+    let n = encode_claim(&mut out, min_seq, keys).unwrap();
+    out.truncate(n);
+    out
+}
+
+/// Installs `keys` as the new owner set, signed by `signer`.
+pub fn change(signer: &Key, device: [u8; 8], seq: u32, keys: &[OwnerKey]) -> Vec<u8> {
+    let mut out = vec![0; MAX_CHANGE];
+    let n = encode_change(&mut out, &signer.pk, device, seq, keys).unwrap();
+    out.truncate(n);
+    let sig = signer.sign(&out, OWNERS_CTX);
+    out.extend(sig);
     out
 }
