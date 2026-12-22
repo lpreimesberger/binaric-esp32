@@ -7,6 +7,8 @@ use crate::{Error, Result};
 pub const BANK: usize = 32 * 1024;
 const HEAD: usize = 64; // magic, format, generation, body length, BLAKE3 at 16..48, zeros
 const MAX_TRIAL: u8 = 3;
+/// The last generation that is written or loaded.
+const MAX_GENERATION: u32 = u32::MAX - 3;
 const FIXED: usize = 12; // seq_floor u32, trial u8, owners u8, active len u16, prev len u16, unsynced u8, 0
 
 /// A stored manifest, or nothing when empty.
@@ -87,7 +89,7 @@ fn valid_end(buf: &[u8]) -> Option<usize> {
     if buf[..4] != *b"BSTA" || u32_at(buf, 4) != 1 {
         return None;
     }
-    if u32_at(buf, 8) == u32::MAX {
+    if u32_at(buf, 8) > MAX_GENERATION {
         return None;
     }
     // Bounded before any arithmetic: a torn header can hold 0xFFFFFFFF, and usize is 32 bits.
@@ -215,12 +217,10 @@ impl State {
         if self.trial > MAX_TRIAL {
             return Err(Error::Malformed); // `valid_end` would reject the bank
         }
-        // u32::MAX is never written, because `valid_end` rejects it.
-        let generation = self
-            .generation
-            .checked_add(1)
-            .filter(|g| *g != u32::MAX)
-            .ok_or(Error::Corrupt)?;
+        if self.generation >= MAX_GENERATION {
+            return Err(Error::Corrupt); // `valid_end` would reject the next one
+        }
+        let generation = self.generation + 1;
         let buf = &mut buf[..BANK];
         buf.fill(0);
         let mut at = HEAD + FIXED;
@@ -259,8 +259,14 @@ impl State {
         Ok(())
     }
 
-    /// For ownership transitions: leaves no older bank to fall back to.
+    /// For ownership transitions: leaves no older bank to fall back to. Unlike `save`, it never
+    /// runs out of generations.
     pub fn save_both(&mut self, f: &mut impl Flash, buf: &mut [u8]) -> Result<()> {
+        if self.generation > MAX_GENERATION - 2 {
+            // No room for two more, so start again from 1. The old bank keeps winning until the
+            // second write erases its header, so a power cut still leaves old or new.
+            self.generation = 0;
+        }
         self.write(f, buf, true)?;
         self.write(f, buf, false)
     }

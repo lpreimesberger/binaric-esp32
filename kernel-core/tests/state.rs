@@ -138,6 +138,7 @@ fn damage_after_a_claim_is_corrupt_not_fresh() {
 }
 
 /// NOR header writes can stop after any byte, leaving the rest 0xFF.
+/// This cannot detect 32-bit overflow, because the PC has a 64-bit usize.
 #[test]
 fn a_header_torn_at_any_byte_never_panics() {
     // Bank 0 holds floor 5; `newer` adds floor 6 in bank 1.
@@ -178,29 +179,54 @@ fn the_checksum_covers_the_header_and_body() {
     }
 }
 
+/// A device whose only written bank holds generation `g`.
+fn at_generation(g: u32) -> SimFlash {
+    let mut f = one_bank();
+    set_generation(&mut f.mem[..BANK], g);
+    f
+}
+
 #[test]
 fn the_generation_never_wraps() {
-    let at = |g| {
-        let mut f = one_bank();
-        set_generation(&mut f.mem[..BANK], g);
-        f
-    };
     let mut buf = vec![0; BANK];
+    for g in u32::MAX - 2..=u32::MAX {
+        assert_eq!(load(&mut at_generation(g)).0, Loaded::Corrupt, "{g}");
+    }
 
-    assert_eq!(load(&mut at(u32::MAX)).0, Loaded::Corrupt);
-
-    // The next generation would be the rejected one: refuse, and touch nothing.
-    let mut f = at(u32::MAX - 1);
+    // The next generation would be a rejected one: refuse, and touch nothing.
+    let mut f = at_generation(u32::MAX - 3);
     let (l, mut s) = load(&mut f);
     assert_eq!(l, Loaded::Valid);
     assert_eq!(s.save(&mut f, &mut buf), Err(Error::Corrupt));
     assert_eq!(f.mutations, 0);
 
-    let mut f = at(u32::MAX - 2);
+    let mut f = at_generation(u32::MAX - 4);
     let mut s = load(&mut f).1;
     s.seq_floor = 6;
     s.save(&mut f, &mut buf).unwrap();
     assert_eq!(load(&mut f).1.seq_floor, 6);
+}
+
+/// A factory reset must work at every generation that loads, and stay power-safe there.
+#[test]
+fn save_both_works_at_any_generation() {
+    let mut buf = vec![0; BANK];
+    for g in u32::MAX - 6..=u32::MAX - 3 {
+        // 8 erases, the body and the header per bank; the last round has no cut.
+        for cut in 0..=20 {
+            let mut f = at_generation(g);
+            let (l, mut s) = load(&mut f);
+            assert_eq!(l, Loaded::Valid);
+            s.seq_floor = 6;
+            f.cut_at = Some(cut);
+            assert_eq!(s.save_both(&mut f, &mut buf).is_ok(), cut == 20);
+            f.power_on();
+            let (l, r) = load(&mut f);
+            assert_eq!(l, Loaded::Valid, "generation {g}, cut {cut}");
+            assert!([5, 6].contains(&r.seq_floor));
+            assert!(cut < 20 || (r.seq_floor, r.unsynced) == (6, false));
+        }
+    }
 }
 
 #[test]
