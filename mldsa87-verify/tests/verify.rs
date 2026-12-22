@@ -1,55 +1,14 @@
-//! Official NIST ACVP vectors, Wycheproof vectors, and agreement with the `fips204` crate.
+//! Official NIST ACVP vectors, Wycheproof vectors, crafted ones, and agreement with the `fips204` crate.
+mod cases;
+use cases::cases;
 use fips204::ml_dsa_87::{PrivateKey, PublicKey, KG};
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use mldsa87_verify::{verify, PK_LEN, SIG_LEN};
 
-struct Case<'a> {
-    valid: bool,
-    pk: &'a [u8; PK_LEN],
-    msg: &'a [u8],
-    ctx: &'a [u8],
-    sig: &'a [u8; SIG_LEN],
-}
-
-/// Reads the format described in vectors/convert.py.
-fn cases(mut b: &[u8]) -> Vec<Case<'_>> {
-    fn take<'a>(b: &mut &'a [u8], n: usize) -> &'a [u8] {
-        let (head, tail) = b.split_at(n);
-        *b = tail;
-        head
-    }
-    fn len(b: &mut &[u8]) -> usize {
-        u32::from_le_bytes(take(b, 4).try_into().unwrap()) as usize
-    }
-    fn field<'a>(b: &mut &'a [u8]) -> &'a [u8] {
-        let n = len(b);
-        take(b, n)
-    }
-    let mut out: Vec<Case> = Vec::new();
-    for _ in 0..len(&mut b) {
-        let valid = take(&mut b, 1)[0] == 1;
-        let pk = match field(&mut b) {
-            [] => out.last().unwrap().pk,
-            pk => pk.try_into().unwrap(),
-        };
-        let (msg, ctx) = (field(&mut b), field(&mut b));
-        let sig = field(&mut b).try_into().unwrap();
-        out.push(Case {
-            valid,
-            pk,
-            msg,
-            ctx,
-            sig,
-        });
-    }
-    assert!(b.is_empty());
-    out
-}
-
 /// Checks every case; returns (accepted, rejected).
 fn run(file: &[u8]) -> (usize, usize) {
     let (mut accepted, mut rejected) = (0, 0);
-    for (i, c) in cases(file).iter().enumerate() {
+    for (i, c) in cases(file).enumerate() {
         assert_eq!(verify(c.pk, c.msg, c.ctx, c.sig), c.valid, "case {i}");
         let expected = reference(c.pk, c.msg, c.ctx, c.sig);
         assert_eq!(expected, c.valid, "fips204, case {i}");
@@ -102,6 +61,12 @@ fn nist_acvp() {
 #[test]
 fn wycheproof() {
     assert_eq!(run(include_bytes!("vectors/wycheproof87.bin")), (71, 163));
+}
+
+/// Two signatures that differ only in the hint counts: the second one's decrease.
+#[test]
+fn crafted() {
+    assert_eq!(run(include_bytes!("vectors/crafted87.bin")), (1, 1));
 }
 
 #[test]

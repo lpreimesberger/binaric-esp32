@@ -39,7 +39,7 @@ It needs a C compiler for the target. `CC_<target>` overrides the choice.
 
 ## Test vectors
 
-`tests/vectors/convert.py` made both files from the published JSON.
+`tests/vectors/convert.py` made the first two files from the published JSON.
 
 - `acvp87.bin`: NIST's 15 sample cases for ML-DSA-87 `sigVer`, external interface, pure, from
   [ACVP-Server](https://github.com/usnistgov/ACVP-Server) commit
@@ -50,3 +50,5 @@ It needs a C compiler for the target. `CC_<target>` overrides the choice.
   `20b256949ea8f21a11375619b1825027ca0668bd`, `testvectors_v1/mldsa_87_verify_test.json`,
   Apache-2.0 (text in `csrc/LICENSE`). Converted likewise, without the 7 cases whose key or
   signature has the wrong length, which the types of `verify` exclude.
+- `crafted87.bin`: 2 cases from `tests/vectors/craft.py`, which explains them. The invalid one is
+  wrong only in that its hint counts decrease; no published vector tests that check by itself.
