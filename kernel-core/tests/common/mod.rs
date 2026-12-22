@@ -3,13 +3,16 @@ use kernel_core::flash::*;
 use kernel_core::{Error, Result};
 
 /// Covers the state and cell partitions. `cut_at = Some(n)` tears mutation number `n`
-/// (half of it lands), then every operation fails until `power_on`.
+/// (half of it lands, or `land` bytes), then every operation fails until `power_on`.
 #[derive(Clone)]
 pub struct SimFlash {
     pub mem: Vec<u8>,
     pub mutations: usize,
     pub cut_at: Option<usize>,
     pub dead: bool,
+    pub land: Option<usize>,
+    pub bytes_read: usize,
+    pub largest_read: usize,
 }
 
 impl SimFlash {
@@ -20,11 +23,15 @@ impl SimFlash {
             mutations: 0,
             cut_at: None,
             dead: false,
+            land: None,
+            bytes_read: 0,
+            largest_read: 0,
         }
     }
     pub fn power_on(&mut self) {
         self.dead = false;
         self.cut_at = None;
+        self.land = None;
         self.mutations = 0;
     }
     fn at(off: u32) -> usize {
@@ -39,7 +46,7 @@ impl SimFlash {
         self.mutations += 1;
         if self.cut_at == Some(n) {
             self.dead = true;
-            return Ok(len / 2);
+            return Ok(self.land.unwrap_or(len / 2).min(len));
         }
         Ok(len)
     }
@@ -50,6 +57,8 @@ impl Flash for SimFlash {
         if self.dead {
             return Err(Error::Flash);
         }
+        self.bytes_read += buf.len();
+        self.largest_read = self.largest_read.max(buf.len());
         let a = Self::at(off);
         buf.copy_from_slice(&self.mem[a..a + buf.len()]);
         Ok(())

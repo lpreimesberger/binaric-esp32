@@ -1,6 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod cells;
 pub mod flash;
 pub mod manifest;
 pub mod owners;
