@@ -381,6 +381,11 @@ pub fn claim(cx: &mut Cx, keys: &[OwnerKey]) -> Result<()> {
                 warn(cx, HALF_SAVED)?;
             }
             writeln!(cx.out, "claimed, with {} owner key(s)", keys.len())?;
+            writeln!(cx.out, "device: {}", Device(s.device_id))?;
+            writeln!(
+                cx.out,
+                "Note the device id now, while you trust this connection: `charm owners --device` needs it."
+            )?;
             return Ok(());
         }
         readable(&s, "the claim was accepted")?;

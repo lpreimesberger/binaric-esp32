@@ -409,7 +409,14 @@ fn a_claim_shows_the_fingerprint_that_is_on_the_screen() {
     let shown = c.0.borrow().prompts[0];
     let shown = kernel_core::owners::format_fingerprint(shown);
     let shown = std::str::from_utf8(&shown).unwrap();
-    worked(said, &[shown, "claimed, with 2 owner key(s)"]);
+    worked(
+        said,
+        &[
+            shown,
+            "claimed, with 2 owner key(s)\ndevice: 246f28010203\n",
+            "Note the device id",
+        ],
+    );
     let id = |k: u8| format!("owner: {}\n", &key(k).pubkey_hex[..16]);
     has(&c.status(), &["state: claimed\n", &id(1), &id(2)]);
     assert!(u64::from(c.floor()) >= TODAY);
