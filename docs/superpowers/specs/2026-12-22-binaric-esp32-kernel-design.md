@@ -112,7 +112,9 @@ The device keeps `seq_floor`. A signed manifest or owner change needs `seq > seq
 raises the floor when accepted. `charm` uses `max(unix seconds, floor + 1)`, so any PC with an
 owner key can push. A claim sets the floor to its `min_seq` (the PC's current time), so
 manifests signed before a factory reset cannot be replayed after it. Rolling back to the
-previous app never lowers the floor. An unclaimed device ignores sequence numbers.
+previous app never lowers the floor. `charm` refuses to sign a number more than one day ahead of
+the PC's clock unless told to with `--allow-future-seq`, because the floor is only the device's
+word: a hostile one could collect a signature that locks the owner's other boards out. An unclaimed device ignores sequence numbers.
 
 Manifests bind to a board type, not to one device, so one signed push can serve a fleet. The
 accepted consequence: someone holding a copy of an owner-signed manifest can install it on
@@ -143,6 +145,9 @@ writes the new snapshot there, header last. The valid bank with the highest gene
 - No valid bank, and any header not blank (including partly written): **corrupt**. Power loss in
   the short first-boot write can cause this; a factory reset clears it. The device runs nothing and accepts nothing
   except a factory reset. It must never fall back to unclaimed.
+- A bank that cannot be **read** is not corruption. After three failed attempts the device is locked
+  in the same way and reports the state `corrupt`, but with the error `Flash`: a restart may
+  bring everything back, while a factory reset would destroy it.
 
 ### 5.2 Cell slots
 
@@ -177,6 +182,7 @@ leaves either the old or the new app complete.
 Execution uses the verified RAM copy, so flash cannot change underneath it. At every boot, the
 active manifest's signature (if claimed) and every cell hash are checked again. If that fails, the
 previous app is promoted as confirmed; if that fails too, the device idles.
+A flash read error is not such a failure: after a few retries the device idles and saves nothing.
 
 Claim, owner change and factory reset discard any pending manifest and partial upload. An owner
 change also drops the active or previous app if no key in the new set verifies it; if only the
@@ -187,14 +193,22 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
 ## 7. Charming and reset
 
 - **Claim** works only when unclaimed. The screen shows the fingerprint and "Press BOOT to
-  accept". The button must be seen released, then pressed, within 30 seconds. While it waits,
-  every request except `STATUS` is refused, so the bytes accepted are exactly those whose
-  fingerprint is on screen. Accepting removes any loaded app.
+  accept". The claim ends after 30 seconds. While it waits, every request except `STATUS` is
+  refused, so the bytes accepted are exactly those whose fingerprint is on screen. Accepting
+  removes any loaded app.
+- **What counts as accepting**: a short press (under 2 seconds), when it is **released**. It must
+  begin at least 1 second after this prompt was completely drawn, after the button was seen
+  released, and end while the claim still waits. After a claim ends without acceptance, new ones
+  are refused for 3 seconds (`TooSoon`). So a press that was meant for one prompt, or that comes
+  slightly late, cannot accept another.
 - **Factory reset**: hold BOOT for 10 seconds while the kernel runs, with an on-screen
-  countdown. It erases all cell slots first, then writes an unclaimed snapshot to both banks.
-  Power loss part-way leaves the device still owned, possibly without its app; hold again to
-  finish. The erase feeds the watchdog after every sector and skips slots that are already blank.
-  There is no USB command for this.
+  countdown. It works in every state, also while a claim waits, and neither the hold nor
+  letting go early accepts the claim. It erases all cell slots first, then writes an unclaimed
+  snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
+  app; hold again to finish. The erase feeds the watchdog after every sector and skips slots that
+  are already blank. There is no USB command for this.
+- The button is debounced for 30 ms. After a restart, or a gap of over a second between two
+  samples, a hold starts again and a press needs a new release first.
 - **Lost keys**: the backup is a second owner key. With all keys lost, factory reset is the
   way back.
 
@@ -244,7 +258,8 @@ valid frame are log text on the PC and ignored on the device.
 
 Upload kinds: 1 manifest, 2 cell, 3 claim, 4 owner change. A reply has type `0x80 | request`
 and starts with a result code u8 (0 is success). `END` for a claim returns `AwaitingPresence`,
-and the PC polls `STATUS`. Uploads idle for 5 seconds are dropped. `COMMIT` without a pending
+and the PC polls `STATUS`. Right after
+another claim ended it returns `TooSoon` instead (§7). Uploads idle for 5 seconds are dropped. `COMMIT` without a pending
 manifest, or with cells missing, is refused. `BEGIN` refuses a size over the limit for its kind.
 
 The status block carries: protocol version, board id, device_id, state (unclaimed, claimed or
@@ -256,13 +271,21 @@ corrupt), claim progress (none, waiting, accepted or timed out), owner count and
 ```text
 charm status  [--port P]
 charm claim   --owner a.bpub.json [--owner b.bpub.json]... [--port P]
-charm push    app.bnr [--root NAME] [--key owner.bkey.json] [--trust author.bpub.json]... [--port P]
-charm owners  --key current.bkey.json --owner a.bpub.json... [--port P]
+charm push    app.bnr [--root NAME] [--key owner.bkey.json] [--trust author.bpub.json]...
+              [--board fnk0104] [--allow-future-seq] [--port P]
+charm owners  --device MAC --key current.bkey.json --owner a.bpub.json...
+              [--allow-future-seq] [--port P]
 charm reset   [--port P]
 ```
 
 - `push` without `--key` works only on an unclaimed device.
 - `push` prints each cell as `sent` or `kept`, and the byte totals.
+- What the device says about itself is not trusted. `push` signs for `--board` (default `fnk0104`)
+  and `owners` for `--device` (the 12 hex digits `status` prints), and both refuse if the device
+  reports another. `owners` prints the device id and the key ids of the new set.
+- Everything printed, log text and errors included, passes one filter that escapes control,
+  bidirectional and other non-printable characters except newline and tab.
+- If the device could not read its state (§5.1), `charm` advises a restart, not a factory reset.
 - `reset` prints the button instructions and waits until the device reports unclaimed.
 - Key files are the existing `binaric bundle keygen` format. Secret keys never go to the device.
 - Exit code is nonzero on any refusal, with the device's reason.
@@ -274,12 +297,13 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 
 ## 12. Failure handling
 
-- The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For a
+- The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For an
   app that was already confirmed, RTC memory counts resets caused by a watchdog or panic (a panic
-  halts until the watchdog fires). Trial apps are not counted, and power-on, a commit or a rollback
-  zeroes the count. The third in a row
-  without 100 good ticks between them leaves the device idle, with USB working, until a new
-  commit, a factory reset or a power cycle.
+  halts until the watchdog fires). Trial apps are not counted, and have a count of zero. Only
+  power-on, a new app, a claim, a factory reset, a rollback or 10 minutes of continuous healthy
+  running zero the count; confirmation and other restarts do not, or an app that hangs again and
+  again could prevent a factory reset. The third crash leaves the device idle, with USB and BOOT
+  working, until a new commit, a factory reset or a power cycle.
 - Flash errors are reported and leave the previous state bank intact.
 - A missing codec, LED or touch controller is logged; that contract returns `EIO`.
 - `tools/install.sh` does the first install: it saves flash from 0 to 0x820000 (everything the

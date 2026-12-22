@@ -157,9 +157,14 @@ impl Rig {
     }
     fn ask(&mut self, kind: u8, payload: &[u8]) -> Vec<u8> {
         let mut reply = [0xEE; MAX_PAYLOAD];
-        let (n, action) = self
-            .s
-            .handle(&mut self.d.k, kind, payload, self.now, &mut reply);
+        let (n, action) = self.s.handle(
+            &mut self.d.k,
+            &mut self.d.crashes,
+            kind,
+            payload,
+            self.now,
+            &mut reply,
+        );
         self.action = action;
         reply[..n].to_vec()
     }
@@ -198,8 +203,8 @@ impl Rig {
         let Some(bytes) = self.s.claim_bytes(self.now) else {
             return false;
         };
-        let r = self.d.k.accept_claim(bytes);
-        self.s.finish_claim(r.is_ok());
+        let r = self.d.k.accept_claim(bytes, &mut self.d.crashes);
+        self.s.finish_claim(r.is_ok(), self.now);
         r.is_ok()
     }
 }
@@ -440,9 +445,66 @@ fn a_claim_times_out_after_thirty_seconds() {
     assert_eq!(r.status().claim, ClaimProgress::TimedOut);
     assert_eq!(r.d.k.ownership(), Ownership::Unclaimed);
     // It can be tried again.
+    r.now += 3000;
     let again = r.upload(CLAIM, &claim(10, &[bob().pk]));
     assert_eq!(again, no(Error::AwaitingPresence));
     assert!(r.press());
+}
+
+/// Or an attacker's claim could appear just as the user presses the button.
+#[test]
+fn no_claim_follows_right_after_one_that_ended() {
+    type End = fn(&mut Rig);
+    let ends: [(&str, End); 3] = [
+        ("timeout", |r| r.now += 30_000),
+        ("failure", |r| {
+            r.d.flash.0.borrow_mut().fail_next = true;
+            assert!(!r.press());
+        }),
+        ("reset", |r| {
+            r.d.k.factory_reset(&mut r.d.crashes).unwrap();
+            r.s.reset(r.now);
+        }),
+    ];
+    let next = claim(10, &[stranger().pk]);
+    for (what, end) in ends {
+        let mut r = Rig::waiting();
+        end(&mut r);
+        r.s.claim_bytes(r.now); // the run loop notices
+        assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon), "{what}");
+        assert_eq!(r.action, Action::None);
+        r.now += 2999;
+        assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon), "{what}");
+        assert!(r.s.claim_bytes(r.now).is_none());
+        r.now += 1;
+        assert_eq!(r.upload(CLAIM, &next), no(Error::AwaitingPresence));
+    }
+    // Counted from when the prompt can have left the screen.
+    let mut r = Rig::waiting();
+    r.now += 60_000;
+    assert_eq!(r.upload(CLAIM, &next), no(Error::TooSoon));
+}
+
+#[test]
+fn a_press_counts_only_for_a_prompt_that_was_shown() {
+    let mut r = Rig::blank();
+    r.s.prompt_shown(r.now);
+    let c = claim(10, &[alice().pk]);
+    r.upload(CLAIM, &c);
+    assert_eq!(r.s.prompt_since(r.now), None);
+    r.now += 500;
+    r.s.prompt_shown(r.now);
+    let shown = r.now;
+    r.now += 500;
+    r.s.prompt_shown(r.now); // drawing it again changes nothing
+    assert_eq!(r.s.prompt_since(r.now), Some(shown));
+    r.now += 29_000;
+    assert_eq!(r.s.prompt_since(r.now), None);
+    // The next claim has a prompt of its own.
+    r.now += 3000;
+    r.upload(CLAIM, &c);
+    assert!(r.s.claim_bytes(r.now).is_some());
+    assert_eq!(r.s.prompt_since(r.now), None);
 }
 
 /// What is accepted must be what the screen shows.
@@ -515,6 +577,20 @@ fn an_owner_change_drops_what_was_pending() {
     assert_eq!(r.data(0, b"x"), no(Error::BadRequest));
 }
 
+/// An app that crashed too often leaves the device idle. When its owner goes, so does the count,
+/// or the next boot would hold it against whatever runs then.
+#[test]
+fn an_owner_change_reaches_the_crash_counter() {
+    let mut r = Rig::on(Dev::running(1, 20));
+    r.d.crashes = 2;
+    let keep = change(alice(), DEVICE, 21, &[alice().pk, bob().pk]);
+    assert_eq!(r.upload(OWNERS, &keep), OK);
+    assert_eq!(r.d.crashes, 2);
+    let drop = change(alice(), DEVICE, 22, &[bob().pk]);
+    assert_eq!(r.upload(OWNERS, &drop), OK);
+    assert_eq!(r.d.crashes, 0);
+}
+
 /// The kernel may hold the new owners or have dropped the app, so the run loop must look again.
 #[test]
 fn a_flash_error_in_an_owner_change_still_restarts_the_app() {
@@ -530,14 +606,14 @@ fn a_factory_reset_drops_uploads_and_claims() {
     let mut r = Rig::blank();
     r.upload(MANIFEST, &counter(1).manifest(None, 1));
     r.begin(CELL, 4, hash(b"abcd"));
-    r.d.k.factory_reset().unwrap();
-    r.s.reset();
+    r.d.k.factory_reset(&mut r.d.crashes).unwrap();
+    r.s.reset(r.now);
     assert_eq!(r.data(0, b"abcd"), no(Error::BadRequest));
     assert_eq!(r.ask(COMMIT, b""), no(Error::NothingPending));
 
     let mut r = Rig::waiting();
-    r.d.k.factory_reset().unwrap();
-    r.s.reset();
+    r.d.k.factory_reset(&mut r.d.crashes).unwrap();
+    r.s.reset(r.now);
     assert!(!r.press());
     let s = r.status();
     assert_eq!(
@@ -569,6 +645,24 @@ fn a_corrupt_device_only_tells_its_status() {
     );
 }
 
+/// The sender must learn that a restart may help, before it thinks of a reset.
+#[test]
+fn a_device_that_could_not_read_its_state_says_why() {
+    let mut r = Rig::on(Dev::running(1, 20));
+    r.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    r.d.reset(false);
+    r.d.flash.0.borrow_mut().fail_reads = 0;
+    for kind in [BEGIN, DATA, END, COMMIT] {
+        assert_eq!(r.ask(kind, b""), no(Error::Flash));
+        assert_eq!(r.action, Action::None);
+    }
+    let s = r.status();
+    assert_eq!(
+        (s.ownership, s.last_error),
+        (Ownership::Corrupt, Some(Error::Flash))
+    );
+}
+
 // Status.
 
 #[test]
@@ -594,7 +688,7 @@ fn a_status_round_trips_and_rejects_nonsense() {
             ClaimProgress::TimedOut,
         ] {
             for app in [AppState::Idle, AppState::Trial, AppState::Confirmed] {
-                for code in 0..=21 {
+                for code in 0..=22 {
                     s.last_error = error_from_code(code);
                     (s.ownership, s.claim, s.app) = (ownership, claim, app);
                     assert_eq!(Status::decode(&s.encode()), Ok(s));
@@ -621,10 +715,10 @@ fn a_status_round_trips_and_rejects_nonsense() {
 fn error_codes_convert_both_ways() {
     assert_eq!(result_code(Ok(())), 0);
     assert_eq!(error_from_code(0), None);
-    for code in 1..=21 {
+    for code in 1..=22 {
         assert_eq!(result_code(Err(error_from_code(code).unwrap())), code);
     }
-    assert!((22..=255).all(|c| error_from_code(c).is_none()));
+    assert!((23..=255).all(|c| error_from_code(c).is_none()));
 }
 
 // Garbage.

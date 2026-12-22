@@ -1,6 +1,6 @@
 use super::{Status, BEGIN, COMMIT, DATA, END, MAX_PAYLOAD, STATUS, STATUS_LEN};
 use crate::flash::Flash;
-use crate::kernel::{Kernel, Ownership};
+use crate::kernel::Kernel;
 use crate::manifest::{MAX_CELL_LEN, MAX_MANIFEST};
 use crate::owners::{MAX_CHANGE, MAX_CLAIM};
 use crate::{Error, Hash, Result};
@@ -16,6 +16,9 @@ pub const MAX_DATA: usize = 1024;
 const MAX_UPLOAD: usize = MAX_CELL_LEN as usize;
 const UPLOAD_IDLE_MS: u64 = 5_000;
 const CLAIM_MS: u64 = 30_000;
+/// How long no claim is taken after one ended without being accepted. Otherwise another one could
+/// take its place on the screen just as the user decides to press.
+const CLAIM_PAUSE_MS: u64 = 3_000;
 
 /// What the run loop must do after a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +27,8 @@ pub enum Action {
     None,
     /// There is no reply yet. Call `Kernel::commit` and reply with its `result_code`.
     Commit,
-    /// Send the reply and show this fingerprint for as long as `claim_bytes` returns something.
+    /// Send the reply, draw the prompt with this fingerprint, call `prompt_shown`, and keep it up
+    /// while `claim_bytes` returns something.
     ClaimRequested([u8; 8]),
     /// Send the reply, then `load` again: the app may be gone. Also after `Error::Flash`, when
     /// the change may or may not have happened.
@@ -62,6 +66,10 @@ pub struct Session {
     claim: ClaimProgress,
     claim_len: usize,
     claim_ms: u64,
+    /// When the prompt for the waiting claim was on the screen.
+    shown_ms: Option<u64>,
+    /// When the last claim ended without being accepted.
+    ended_ms: Option<u64>,
     /// How many cells the kernel's pending manifest still lacks, None without one. Only for
     /// refusing a hopeless `COMMIT` early; the kernel decides.
     lacking: Option<u32>,
@@ -101,6 +109,8 @@ impl Session {
             claim: ClaimProgress::None,
             claim_len: 0,
             claim_ms: 0,
+            shown_ms: None,
+            ended_ms: None,
             lacking: None,
         }
     }
@@ -111,10 +121,12 @@ impl Session {
         self.device_id = device_id;
     }
 
-    /// Answers one request. Returns the length of the reply's payload.
+    /// Answers one request. Returns the length of the reply's payload. `crashes` is the counter
+    /// given to `Kernel::boot`.
     pub fn handle<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         kind: u8,
         payload: &[u8],
         now_ms: u64,
@@ -127,7 +139,7 @@ impl Session {
             reply[1..=STATUS_LEN].copy_from_slice(&s.encode());
             return (1 + STATUS_LEN, Action::None);
         }
-        let (result, action) = self.request(k, kind, payload, now_ms);
+        let (result, action) = self.request(k, crashes, kind, payload, now_ms);
         reply[0] = result.err().map_or(0, |e| e as u8);
         match (action, result) {
             (Action::Commit, _) => (0, action),
@@ -139,7 +151,20 @@ impl Session {
         }
     }
 
-    /// The claim to accept if BOOT is pressed now, or None if none is waiting (any more). Keep
+    /// Call when the prompt for a new claim is completely drawn. Until then no press accepts it.
+    pub fn prompt_shown(&mut self, now_ms: u64) {
+        if self.claim_bytes(now_ms).is_some() && self.shown_ms.is_none() {
+            self.shown_ms = Some(now_ms);
+        }
+    }
+
+    /// Since when the prompt of the waiting claim is on the screen, for `Button::sample`.
+    pub fn prompt_since(&mut self, now_ms: u64) -> Option<u64> {
+        self.claim_bytes(now_ms)?;
+        self.shown_ms
+    }
+
+    /// The claim to accept on `Press::Pressed`, or None if none is waiting (any more). Keep
     /// the prompt up while this returns something. Call `finish_claim` after acting on it.
     pub fn claim_bytes(&mut self, now_ms: u64) -> Option<&[u8]> {
         self.expire(now_ms);
@@ -150,15 +175,19 @@ impl Session {
     }
 
     /// `accepted` is whether `Kernel::accept_claim` succeeded.
-    pub fn finish_claim(&mut self, accepted: bool) {
-        self.reset();
+    pub fn finish_claim(&mut self, accepted: bool, now_ms: u64) {
+        self.reset(now_ms);
         if accepted {
             self.claim = ClaimProgress::Accepted;
+            self.ended_ms = None;
         }
     }
 
-    /// Call after `Kernel::factory_reset`. Forgets uploads and claims.
-    pub fn reset(&mut self) {
+    /// Call after `Kernel::factory_reset`, even one that failed. Forgets uploads and claims.
+    pub fn reset(&mut self, now_ms: u64) {
+        if self.claim == ClaimProgress::Waiting {
+            self.ended_ms = Some(now_ms);
+        }
         self.upload = None;
         self.claim = ClaimProgress::None;
         self.lacking = None;
@@ -168,6 +197,8 @@ impl Session {
         let since = |then: u64| now_ms.saturating_sub(then);
         if self.claim == ClaimProgress::Waiting && since(self.claim_ms) >= CLAIM_MS {
             self.claim = ClaimProgress::TimedOut;
+            // Not when it was due: the prompt was on the screen until now.
+            self.ended_ms = Some(now_ms);
         }
         if matches!(&self.upload, Some(u) if since(u.last_ms) >= UPLOAD_IDLE_MS) {
             self.upload = None;
@@ -178,6 +209,7 @@ impl Session {
     fn request<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         kind: u8,
         payload: &[u8],
         now_ms: u64,
@@ -186,8 +218,8 @@ impl Session {
         if self.claim == ClaimProgress::Waiting {
             return refuse(Error::AwaitingPresence); // `buf` is what the screen shows
         }
-        if k.ownership() == Ownership::Corrupt {
-            return refuse(Error::Corrupt);
+        if let Err(e) = k.ready() {
+            return refuse(e); // `Corrupt`, or `Flash` if a restart may help
         }
         // A refused request also ends the upload, so the sender always restarts from `BEGIN`.
         let upload = self.upload.take();
@@ -213,7 +245,7 @@ impl Session {
                 Err(e) => refuse(e),
             },
             END if payload.is_empty() => match upload {
-                Some(u) if u.got == u.total => self.finish(k, &u, now_ms),
+                Some(u) if u.got == u.total => self.finish(k, crashes, &u, now_ms),
                 _ => refuse(Error::BadRequest),
             },
             COMMIT if payload.is_empty() => match self.lacking {
@@ -231,6 +263,7 @@ impl Session {
     fn finish<F: Flash>(
         &mut self,
         k: &mut Kernel<F>,
+        crashes: &mut u8,
         u: &Upload,
         now_ms: u64,
     ) -> (Result<Option<u16>>, Action) {
@@ -253,22 +286,26 @@ impl Session {
                 }
                 (r.map(|()| None), Action::None)
             }
+            CLAIM if matches!(self.ended_ms, Some(t) if now_ms.saturating_sub(t) < CLAIM_PAUSE_MS) => {
+                (Err(Error::TooSoon), Action::None)
+            }
             CLAIM => match k.check_claim(bytes) {
                 Ok(fingerprint) => {
                     self.claim = ClaimProgress::Waiting;
                     self.claim_len = bytes.len();
                     self.claim_ms = now_ms;
+                    self.shown_ms = None;
                     let action = Action::ClaimRequested(fingerprint);
                     (Err(Error::AwaitingPresence), action)
                 }
                 Err(e) => (Err(e), Action::None),
             },
             OWNERS => {
-                let r = k.change_owners(bytes);
+                let r = k.change_owners(bytes, crashes);
                 // Every other refusal comes before the kernel touches anything.
                 let changed = matches!(r, Ok(()) | Err(Error::Flash));
                 if changed {
-                    self.reset();
+                    self.reset(now_ms);
                 }
                 let action = if changed {
                     Action::OwnersChanged

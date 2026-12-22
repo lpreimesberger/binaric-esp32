@@ -36,7 +36,7 @@ impl Package {
     /// The short hash, then the name if there is one.
     pub fn label(&self, core_hash: &Hash) -> String {
         match self.names.get(core_hash) {
-            // The bundle may be from a stranger, so keep control characters off the terminal.
+            // `Clean` lets newlines through, and a name must not look like a line of ours.
             Some(name) => format!("{}  {}", short(core_hash), name.escape_debug()),
             None => short(core_hash),
         }

@@ -21,6 +21,10 @@ pub struct SimFlash {
     pub fail_next: bool,
     /// Mutation number `n` reports success without effect, like a worn chip.
     pub drop_at: Option<usize>,
+    /// This many reads fail before the flash works again.
+    pub fail_reads: usize,
+    /// The first read after this many mutations fails.
+    pub fail_reads_after: Option<usize>,
     pub bytes_read: usize,
     pub largest_read: usize,
 }
@@ -36,6 +40,8 @@ impl SimFlash {
             land: None,
             fail_next: false,
             drop_at: None,
+            fail_reads: 0,
+            fail_reads_after: None,
             bytes_read: 0,
             largest_read: 0,
         }
@@ -45,6 +51,8 @@ impl SimFlash {
         self.cut_at = None;
         self.land = None;
         self.drop_at = None;
+        self.fail_reads = 0;
+        self.fail_reads_after = None;
         self.mutations = 0;
     }
     fn at(off: u32) -> usize {
@@ -71,6 +79,14 @@ impl SimFlash {
 impl Flash for SimFlash {
     fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()> {
         if self.dead {
+            return Err(Error::Flash);
+        }
+        if self.fail_reads_after == Some(self.mutations) {
+            self.fail_reads_after = None;
+            return Err(Error::Flash);
+        }
+        if self.fail_reads > 0 {
+            self.fail_reads -= 1;
             return Err(Error::Flash);
         }
         self.bytes_read += buf.len();
@@ -329,7 +345,7 @@ pub struct View {
 }
 
 impl Dev {
-    fn kernel(flash: &Shared) -> Box<Kernel<Shared>> {
+    pub fn kernel(flash: &Shared) -> Box<Kernel<Shared>> {
         let config = Config {
             target: BOARD,
             device_id: DEVICE,
@@ -357,7 +373,8 @@ impl Dev {
     /// A device owned by Alice, with floor 10.
     pub fn alices() -> Self {
         let mut d = Self::blank();
-        d.k.accept_claim(&claim(10, &[alice().pk])).unwrap();
+        d.k.accept_claim(&claim(10, &[alice().pk]), &mut d.crashes)
+            .unwrap();
         d
     }
     /// Alice's device with a confirmed `counter(n)` of this sequence number.
@@ -374,7 +391,7 @@ impl Dev {
         self.load();
     }
     pub fn load(&mut self) -> bool {
-        self.layout = self.k.load(&mut self.arena);
+        self.layout = self.k.load(&mut self.arena, &mut self.crashes);
         self.layout.is_some()
     }
     pub fn fill(&mut self, m: &[u8], c: &Cells) -> Result<()> {

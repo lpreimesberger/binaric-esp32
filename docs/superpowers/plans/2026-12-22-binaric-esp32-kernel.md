@@ -46,12 +46,14 @@ kernel-core/src/
   cells.rs                 cell slots (§5.2)
   app.rs                   policy and entry-signature checks, RAM layout (§6.3, §8)
   kernel.rs                offer, fill, commit, trial, claim, reset (§6, §7)
-  proto.rs                 frames, uploads, status block (§9)
+  button.rs                debounced BOOT: accept a claim, or factory reset (§7)
+  proto/                   frames, uploads, status block (§9)
 kernel-core/tests/         common/mod.rs (SimFlash, fixtures), one file per module
 charm/src/
   main.rs                  arguments, exit codes
   pack.rs                  bundle -> cells -> signed manifest
   link.rs                  serial port, framing, retries
+  output.rs                the filter for everything printed
   commands.rs              status, claim, push, owners, reset
 charm/tests/loopback.rs    charm against kernel-core in-process
 firmware/                  standalone crate, channel "esp"
@@ -1062,7 +1064,7 @@ impl<F: Flash> Kernel<F> {
     pub fn owners(&self) -> &[OwnerKey];
     pub fn last_error(&self) -> Option<Error>;
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
-    pub fn load(&mut self, arena: &mut [u8; ARENA]) -> Option<Layout>;
+    pub fn load(&mut self, arena: &mut [u8; ARENA], crashes: &mut u8) -> Option<Layout>;
     pub fn running(&self) -> Option<Manifest<'_>>;
 
     pub fn offer(&mut self, manifest: &[u8]) -> Result<u16>;   // bitmap of missing cells
@@ -1075,9 +1077,9 @@ impl<F: Flash> Kernel<F> {
     pub fn app_failed(&mut self) -> Result<bool>; // true if it rolled back
 
     pub fn check_claim(&self, claim: &[u8]) -> Result<[u8; 8]>; // fingerprint; changes nothing
-    pub fn accept_claim(&mut self, claim: &[u8]) -> Result<()>; // caller has seen BOOT pressed
-    pub fn change_owners(&mut self, change: &[u8]) -> Result<()>;
-    pub fn factory_reset(&mut self) -> Result<()>;
+    pub fn accept_claim(&mut self, claim: &[u8], crashes: &mut u8) -> Result<()>; // caller has seen BOOT pressed
+    pub fn change_owners(&mut self, change: &[u8], crashes: &mut u8) -> Result<()>;
+    pub fn factory_reset(&mut self, crashes: &mut u8) -> Result<()>;
 }
 ```
 
@@ -1092,7 +1094,7 @@ Rules that are easy to get wrong:
   7. `accept_claim` re-parses, requires `Unclaimed`, clears apps and pending, sets owners and floor, then `save_both`.
   8. `change_owners` checks device, signer, `seq > floor` and signature; drops any app the new set cannot verify, promoting a verifiable `prev`; drops pending; then `save_both`.
   9. `factory_reset` drops pending, runs `cells::erase_all`, then clears the state and calls `save_both`. This order means an unclaimed device never holds old cells.
-  10. `boot` counts a crash only if the app was confirmed **before** this boot. A normal boot, a commit and a rollback zero the counter. The idle state it causes is not persisted.
+  10. `boot` counts a crash only if the app was confirmed **before** this boot. Only power-on, a new app or owner, a factory reset, a rollback and `HEALTHY_MS` of healthy running zero the counter. The idle state it causes is not persisted.
   11. `erase_all` skips blank slots, so an interrupted reset makes progress when repeated.
   12. `in_use` for `cells::write` covers active, previous **and** pending.
 
@@ -1142,10 +1144,13 @@ pub enum Action { None, Commit, ClaimRequested([u8; 8]), OwnersChanged }
 /// Upload buffer (32,704 bytes) plus claim progress. `now_ms` drives the timeouts.
 pub struct Session { /* .. */ }
 impl Session {
-    pub fn handle<F: Flash>(&mut self, k: &mut Kernel<F>, kind: u8, payload: &[u8], now_ms: u64,
+    pub fn handle<F: Flash>(&mut self, k: &mut Kernel<F>, crashes: &mut u8, kind: u8, payload: &[u8], now_ms: u64,
         reply: &mut [u8; MAX_PAYLOAD]) -> (usize, Action);
-    pub fn claim_bytes(&self) -> Option<&[u8]>;
-    pub fn finish_claim(&mut self, accepted: bool);
+    pub fn prompt_shown(&mut self, now_ms: u64);
+    pub fn prompt_since(&mut self, now_ms: u64) -> Option<u64>;     // for Button::sample
+    pub fn claim_bytes(&mut self, now_ms: u64) -> Option<&[u8]>;
+    pub fn finish_claim(&mut self, accepted: bool, now_ms: u64);
+    pub fn reset(&mut self, now_ms: u64);                           // after a factory reset
 }
 pub struct Status { /* the §9 fields */ }  // encode, decode
 ```
@@ -1212,15 +1217,26 @@ loop:                                      # one app lifetime
     app = App::validate(arena, layout)
     tick = 0, state = 0
     loop:
-        feed watchdog; poll USB -> Session.handle; poll BOOT button
-        claim waiting   -> show prompt; released-then-pressed -> accept_claim; restart outer
-        BOOT held 10 s  -> factory_reset; restart outer
+        feed watchdog; push at most 1 KB of USB data to the Decoder -> Session.handle
+        ClaimRequested  -> draw the prompt completely, then session.prompt_shown(now)
+        press = button.sample(BOOT is low, now, session.prompt_since(now))
+        Pressed         -> kernel.accept_claim(session.claim_bytes(now)); session.finish_claim(ok, now);
+                           restart outer
+        Held10s         -> kernel.factory_reset; session.reset(now), even if it failed; restart outer
+        claim_bytes(now) is Some -> keep the prompt, or the countdown from button.held_ms(now); no ticks
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
-        app.tick(..)    -> Ok: tick += 1, confirm() and zero the RTC counter at 100 good ticks,
+        app.tick(..)    -> Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
                            Err: app_failed(); if not rolled back, wait 1 s without blocking USB; restart outer
 ```
+
+All decisions about the button are in `kernel_core::button` and `Session`; the firmware only samples
+the pin. Contracts and internal waits sample it too, with no prompt, and end the tick on
+`Held10s`, which is returned only once. Samples must never be more than a second apart, or a hold starts again.
+After `kernel.ready()` fails with `Flash`, the screen says to restart the device; with `Corrupt`, to
+hold BOOT for a factory reset. A hostile USB stream can cost 1 KB of hashing for every 2 bytes, which is
+why the Decoder gets a limited number of bytes per pass.
 
 The button is active low on GPIO0. The app pauses while a prompt is on screen, and restarts from
 tick 0 afterwards so it can redraw. Erasing all cell slots takes longer than the watchdog, so
@@ -1305,7 +1321,7 @@ only**: use `--target-app-partition ota_0`, and `tools/install.sh --kernel-only`
   5. Push with the stranger key, push unsigned, and replay an old manifest (`charm push` gets hidden `--save-manifest` and `--raw-manifest` options for this in Task 7): refused, and the app keeps running.
   6. Push `trap`: it rolls back to `v2`.
   7. Unplug during a push, three times at different points: the old or the new app runs.
-  8. Rotate owners using the backup key.
+  8. Rotate owners using the backup key, with `--device` from `charm status`.
   9. The user holds BOOT for 10 seconds: unclaimed, and the app is gone.
 - [ ] **Step 5: Soak** for 10 minutes in the background with an app running and a `STATUS` every 5 seconds: no resets, no lost replies.
 - [ ] **Step 6: Document.** `README.md`: what it is, build, flash, claim, push, recovery, and the threat model in plain words, including that v1 does not stop someone holding the board. Copy the measured numbers. Commit `docs: usage and acceptance results`.

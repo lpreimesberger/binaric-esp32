@@ -48,7 +48,7 @@ fn a_new_kernel_is_corrupt_until_it_boots() {
     let mut k = Box::new(Kernel::new(flash, config));
     assert_eq!(k.ownership(), Ownership::Corrupt);
     assert_eq!(
-        k.accept_claim(&claim(1, &[alice().pk])),
+        k.accept_claim(&claim(1, &[alice().pk]), &mut 0),
         Err(Error::Corrupt)
     );
     assert_eq!(k.boot(false, &mut 0), Ok(Booted::Normal));
@@ -539,22 +539,82 @@ fn a_confirmed_app_that_keeps_crashing_idles_until_a_commit() {
     assert_eq!(d.reloaded(), Some(2));
 }
 
+/// An app that behaves for 100 ticks and then hangs, again and again, must not keep the user from
+/// ever holding BOOT for 10 seconds.
 #[test]
-fn a_normal_boot_or_a_rollback_forgives_crashes() {
+fn an_app_that_hangs_after_every_confirmation_is_stopped() {
+    let mut d = Dev::blank();
+    let c = counter(1);
+    d.push(&c.manifest(None, 1), &c).unwrap();
+    for boot in 0..3 {
+        assert_eq!(d.answer(), Some(1), "boot {boot}");
+        // 100 good ticks, then nothing until the watchdog fires.
+        for tick in 0..100 {
+            d.k.healthy(1_000 + 10 * tick, &mut d.crashes);
+        }
+        d.k.confirm().unwrap();
+        d.reset(true);
+        assert_eq!(d.crashes, boot + 1);
+    }
+    // Neither another restart nor time spent idle brings it back.
+    for abnormal in [false, true, false] {
+        d.reset(abnormal);
+        assert_eq!((d.answer(), d.k.app_state()), (None, AppState::Idle));
+        d.k.healthy(0, &mut d.crashes);
+        d.k.healthy(10 * HEALTHY_MS, &mut d.crashes);
+        assert!(d.crashes >= 3);
+    }
+    d.k.factory_reset(&mut d.crashes).unwrap();
+    assert_eq!(d.k.ownership(), Ownership::Unclaimed);
+}
+
+#[test]
+fn a_restart_does_not_forgive_crashes() {
+    let mut d = Dev::running(1, 20);
+    for (abnormal, crashes) in [(true, 1), (false, 1), (true, 2), (false, 2), (true, 3)] {
+        d.reset(abnormal);
+        assert_eq!(d.crashes, crashes);
+    }
+    assert_eq!(d.answer(), None);
+    // A power cycle does.
+    d = Dev::on(d.snapshot());
+    assert_eq!((d.answer(), d.crashes), (Some(1), 0));
+}
+
+#[test]
+fn ten_healthy_minutes_forgive_crashes() {
     let mut d = Dev::running(1, 20);
     d.reset(true);
     d.reset(true);
-    d.reset(false);
+    // Counted from the first call after a load, whatever the clock says.
+    d.k.healthy(5_000, &mut d.crashes);
+    d.k.healthy(5_000 + HEALTHY_MS - 1, &mut d.crashes);
+    assert_eq!(d.crashes, 2);
+    // An app that failed and was loaded again starts over.
+    assert_eq!(d.k.app_failed(&mut d.crashes), Ok(false));
+    d.load();
+    d.k.healthy(5_000 + HEALTHY_MS, &mut d.crashes);
+    d.k.healthy(5_000 + 2 * HEALTHY_MS - 1, &mut d.crashes);
+    assert_eq!(d.crashes, 2);
+    d.k.healthy(5_000 + 2 * HEALTHY_MS, &mut d.crashes);
     assert_eq!(d.crashes, 0);
     d.reset(true);
-    d.reset(true);
-    let c = counter(2);
-    d.push(&c.manifest(Some(alice()), 21), &c).unwrap();
+    assert_eq!((d.answer(), d.crashes), (Some(1), 1));
+    // A clock that runs backwards forgives nothing.
+    d.k.healthy(u64::MAX, &mut d.crashes);
+    d.k.healthy(0, &mut d.crashes);
+    assert_eq!(d.crashes, 1);
+}
+
+#[test]
+fn a_rollback_forgives_crashes() {
+    let mut d = Dev::running(1, 20);
+    d.push_counter(2, 21).unwrap();
     d.crashes = 2;
     assert_eq!(d.k.app_failed(&mut d.crashes), Ok(true));
     assert_eq!(d.crashes, 0);
     d.reset(true);
-    assert_eq!(d.answer(), Some(1));
+    assert_eq!((d.answer(), d.crashes), (Some(1), 1));
     d.crashes = u8::MAX; // RTC memory can hold anything
     d.reset(true);
     assert_eq!((d.answer(), d.crashes), (None, u8::MAX));
@@ -567,6 +627,114 @@ fn crashes_without_an_app_do_not_count() {
         d.reset(true);
     }
     assert_eq!(d.crashes, 0);
+}
+
+/// The count belongs to the app that crashed, not to the one that takes over.
+#[test]
+fn an_app_that_takes_over_starts_with_no_crashes() {
+    let mut d = Dev::running(1, 20);
+    d.push_counter(2, 21).unwrap();
+    d.k.confirm().unwrap();
+    d.reset(true);
+    d.reset(true);
+    let c = counter(2);
+    d.damage(&c.cells.iter().find(|(h, _)| *h != c.root).unwrap().1);
+    // A takeover that cannot be saved is none.
+    d.flash.0.borrow_mut().fail_next = true;
+    assert_eq!((d.reloaded(), d.crashes), (None, 2));
+    assert_eq!((d.reloaded(), d.crashes), (Some(1), 0));
+    d.reset(true);
+    assert_eq!((d.answer(), d.crashes), (Some(1), 1));
+}
+
+#[test]
+fn an_owner_change_that_replaces_the_app_forgives_crashes() {
+    let (a, b) = (alice(), bob());
+    let (one, two) = (counter(1), counter(2));
+    let mut d = Dev::blank();
+    d.k.accept_claim(&claim(10, &[a.pk, b.pk]), &mut d.crashes)
+        .unwrap();
+    d.push(&one.manifest(Some(b), 20), &one).unwrap();
+    d.k.confirm().unwrap();
+    d.push(&two.manifest(Some(a), 21), &two).unwrap();
+    d.k.confirm().unwrap();
+    for _ in 0..3 {
+        d.reset(true);
+    }
+    assert_eq!((d.answer(), d.crashes), (None, 3));
+    // Alice's app stays, and so does its count.
+    let keep = change(a, DEVICE, 22, &[b.pk, a.pk]);
+    d.k.change_owners(&keep, &mut d.crashes).unwrap();
+    assert_eq!((d.reloaded(), d.crashes), (None, 3));
+    let drop = change(a, DEVICE, 23, &[b.pk]);
+    d.flash.0.borrow_mut().fail_next = true;
+    let r = d.k.change_owners(&drop, &mut d.crashes);
+    assert_eq!((r, d.crashes), (Err(Error::Flash), 3));
+    assert_eq!(d.reloaded(), None);
+    d.k.change_owners(&drop, &mut d.crashes).unwrap();
+    assert_eq!((d.reloaded(), d.crashes), (Some(1), 0));
+}
+
+/// A commit can land although it reports an error. The new app must not pay for the old one.
+#[test]
+fn an_app_from_a_commit_that_seemed_to_fail_starts_with_no_crashes() {
+    let half_known = |crashes| {
+        let mut d = Dev::running(1, 20);
+        for _ in 0..crashes {
+            d.reset(true);
+        }
+        // Found by trying: the read-back of the new bank fails once, and everything else works.
+        let c = counter(2);
+        d.fill(&c.manifest(Some(alice()), 21), &c).unwrap();
+        let writes = {
+            let mut twin = Dev::on(d.snapshot());
+            twin.fill(&c.manifest(Some(alice()), 21), &c).unwrap();
+            let before = twin.mutations();
+            twin.commit().unwrap();
+            twin.mutations() - before
+        };
+        let mut flash = d.flash.0.borrow_mut();
+        flash.fail_reads_after = Some(flash.mutations + writes);
+        drop(flash);
+        let r = d.k.commit(&mut d.arena, &mut d.crashes);
+        assert_eq!((r, d.k.seq_floor()), (Err(Error::Flash), 21));
+        d
+    };
+    // Running on without a restart.
+    let mut d = half_known(2);
+    assert_eq!((d.reloaded(), d.crashes), (Some(2), 0));
+    d.k.confirm().unwrap();
+    d.reset(true);
+    assert_eq!((d.answer(), d.crashes), (Some(2), 1));
+    // `boot` alone does it, because the `load` after it may fail.
+    let (d, mut crashes) = (half_known(3), 3);
+    Dev::kernel(&d.flash).boot(false, &mut crashes).unwrap();
+    assert_eq!(crashes, 0);
+    // Restarting first, even when the old app was no longer allowed to run.
+    for crashes in [2, 3] {
+        let mut d = half_known(crashes);
+        d.reset(false);
+        assert_eq!((d.answer(), d.crashes), (Some(2), 0), "{crashes}");
+    }
+}
+
+#[test]
+fn a_new_owner_and_a_factory_reset_forgive_crashes() {
+    let mut d = Dev::running(1, 20);
+    d.crashes = 3;
+    d.flash.0.borrow_mut().fail_next = true;
+    assert_eq!(d.k.factory_reset(&mut d.crashes), Err(Error::Flash));
+    assert_eq!(d.crashes, 3);
+    d.k.factory_reset(&mut d.crashes).unwrap();
+    assert_eq!(d.crashes, 0);
+    d.crashes = 3;
+    d.reset(false);
+    assert_eq!(d.k.last_error(), Some(Error::AppFailed));
+    d.k.accept_claim(&claim(10, &[alice().pk]), &mut d.crashes)
+        .unwrap();
+    assert_eq!(d.crashes, 0);
+    d.reset(false);
+    assert_eq!(d.k.last_error(), None);
 }
 
 // Loading.
@@ -592,6 +760,69 @@ fn a_damaged_app_gives_way_to_the_previous_one_for_good() {
     d.flash.0.borrow_mut().mem[cells..].copy_from_slice(&good.mem[cells..]);
     d.reset(false);
     assert_eq!(d.answer(), Some(1));
+}
+
+/// A read error says nothing about the app, so it must not cost the user the newer one.
+#[test]
+fn a_read_error_never_rolls_back() {
+    let mut d = Dev::running(1, 20);
+    d.push_counter(2, 21).unwrap();
+    d.k.confirm().unwrap();
+    for (errors, want) in [(1, Some(2)), (2, Some(2)), (usize::MAX, None)] {
+        let mutations = d.mutations();
+        d.flash.0.borrow_mut().fail_reads = errors;
+        assert_eq!(d.reloaded(), want, "{errors} errors");
+        assert_eq!(d.mutations(), mutations, "{errors} errors");
+    }
+    assert_eq!(d.k.last_error(), Some(Error::Flash));
+    assert_eq!(
+        (d.k.app_state(), d.k.ownership()),
+        (AppState::Idle, Ownership::Claimed)
+    );
+    d.flash.0.borrow_mut().fail_reads = 0;
+    assert_eq!(d.reloaded(), Some(2));
+    d.reset(false);
+    assert_eq!(
+        (d.answer(), d.k.app_state()),
+        (Some(2), AppState::Confirmed)
+    );
+}
+
+/// Nor may the previous app take over before it has been read in full.
+#[test]
+fn a_read_error_in_the_previous_app_saves_nothing() {
+    // The active app fails its signature check, which reads no flash.
+    let one = counter(1);
+    let good = one.manifest(Some(alice()), 20);
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    let mut d = crafted(&[&one], |s| {
+        s.set_owners([alice().pk].iter()).unwrap();
+        s.active.set(&bad).unwrap();
+        s.prev.set(&good).unwrap();
+    });
+    // Booting `d` promoted the previous app, so put the damaged state back and do it by hand.
+    let mut flash = d.snapshot();
+    let mut s = Box::new(State::new());
+    s.load(&mut flash, &mut vec![0; BANK]).unwrap();
+    s.active.set(&bad).unwrap();
+    s.prev.set(&good).unwrap();
+    s.save_both(&mut flash, &mut vec![0; BANK]).unwrap();
+    d.flash.0.borrow_mut().mem = flash.mem;
+    let config = Config {
+        target: BOARD,
+        device_id: DEVICE,
+    };
+    let mut k = Box::new(Kernel::new(d.flash.clone(), config));
+    k.boot(false, &mut 0).unwrap();
+    let mutations = d.mutations();
+    d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    assert_eq!(k.load(&mut d.arena, &mut 0), None);
+    assert_eq!(k.last_error(), Some(Error::Flash));
+    assert_eq!(d.mutations(), mutations);
+    d.flash.0.borrow_mut().fail_reads = 0;
+    assert!(k.load(&mut d.arena, &mut 0).is_some());
+    assert_eq!(k.app_state(), AppState::Confirmed);
 }
 
 #[test]
@@ -656,9 +887,12 @@ fn a_claim_wipes_the_app_and_sets_the_floor() {
         let fp = Claim::parse(&request).unwrap().fingerprint();
         assert_eq!(d.k.check_claim(&request), Ok(fp));
         assert_eq!(d.k.check_claim(&request[1..]), Err(Error::Malformed));
-        assert_eq!(d.k.accept_claim(&request[1..]), Err(Error::Malformed));
+        assert_eq!(
+            d.k.accept_claim(&request[1..], &mut d.crashes),
+            Err(Error::Malformed)
+        );
     });
-    d.k.accept_claim(&request).unwrap();
+    d.k.accept_claim(&request, &mut d.crashes).unwrap();
     for _ in 0..2 {
         assert_eq!(d.k.ownership(), Ownership::Claimed);
         assert_eq!(d.k.owners(), &[alice().pk, bob().pk]);
@@ -677,7 +911,10 @@ fn a_second_claim_is_refused() {
     let request = claim(30, &[stranger().pk]);
     untouched(&mut d, "claim", |d| {
         assert_eq!(d.k.check_claim(&request), Err(Error::AlreadyClaimed));
-        assert_eq!(d.k.accept_claim(&request), Err(Error::AlreadyClaimed));
+        assert_eq!(
+            d.k.accept_claim(&request, &mut d.crashes),
+            Err(Error::AlreadyClaimed)
+        );
     });
 }
 
@@ -685,10 +922,10 @@ fn a_second_claim_is_refused() {
 #[test]
 fn damage_to_one_bank_never_brings_back_older_ownership() {
     let mut d = Dev::alices();
-    d.k.change_owners(&change(alice(), DEVICE, 11, &[bob().pk]))
+    d.k.change_owners(&change(alice(), DEVICE, 11, &[bob().pk]), &mut 0)
         .unwrap();
     let mut reset = Dev::running(1, 20);
-    reset.k.factory_reset().unwrap();
+    reset.k.factory_reset(&mut reset.crashes).unwrap();
     for (d, want) in [
         (Dev::alices(), Some(alice())),
         (d, Some(bob())),
@@ -710,8 +947,9 @@ fn a_manifest_signed_before_a_reset_cannot_be_replayed_after_it() {
     let mut d = Dev::running(1, 20);
     let c = counter(1);
     let old = c.manifest(Some(alice()), 20);
-    d.k.factory_reset().unwrap();
-    d.k.accept_claim(&claim(25, &[alice().pk])).unwrap();
+    d.k.factory_reset(&mut d.crashes).unwrap();
+    d.k.accept_claim(&claim(25, &[alice().pk]), &mut d.crashes)
+        .unwrap();
     assert_eq!(d.k.offer(&old), Err(Error::Replay));
     assert_eq!(
         d.k.offer(&c.manifest(Some(alice()), 25)),
@@ -726,7 +964,7 @@ fn a_manifest_signed_before_a_reset_cannot_be_replayed_after_it() {
 fn owners_are_added_rotated_and_removed() {
     let mut d = Dev::running(1, 20);
     let (a, b) = (alice(), bob());
-    d.k.change_owners(&change(a, DEVICE, 21, &[a.pk, b.pk]))
+    d.k.change_owners(&change(a, DEVICE, 21, &[a.pk, b.pk]), &mut 0)
         .unwrap();
     assert_eq!((d.k.owners(), d.k.seq_floor()), (&[a.pk, b.pk][..], 21));
     assert_eq!(
@@ -737,16 +975,17 @@ fn owners_are_added_rotated_and_removed() {
 
     let c = counter(2);
     d.push(&c.manifest(Some(b), 22), &c).unwrap();
-    d.k.change_owners(&change(b, DEVICE, 23, &[b.pk])).unwrap();
+    d.k.change_owners(&change(b, DEVICE, 23, &[b.pk]), &mut 0)
+        .unwrap();
     d.reset(false);
     assert_eq!((d.k.owners(), d.answer()), (&[b.pk][..], Some(2)));
     assert_eq!(d.k.app_state(), AppState::Trial); // changing owners proves nothing about the app
     assert_eq!(d.k.offer(&c.manifest(Some(a), 24)), Err(Error::UnknownKey));
     let back = change(a, DEVICE, 24, &[a.pk]);
-    assert_eq!(d.k.change_owners(&back), Err(Error::UnknownKey));
+    assert_eq!(d.k.change_owners(&back, &mut 0), Err(Error::UnknownKey));
     // Alice's app was dropped, so a rollback cannot bring it back, even once she is an owner again.
     let again = change(b, DEVICE, 24, &[a.pk, b.pk]);
-    d.k.change_owners(&again).unwrap();
+    d.k.change_owners(&again, &mut 0).unwrap();
     assert_eq!(d.k.app_failed(&mut 0), Ok(true));
     assert_eq!(d.reloaded(), None);
 }
@@ -754,7 +993,7 @@ fn owners_are_added_rotated_and_removed() {
 #[test]
 fn a_removed_owners_app_is_dropped() {
     let mut d = Dev::running(1, 20);
-    d.k.change_owners(&change(alice(), DEVICE, 21, &[bob().pk]))
+    d.k.change_owners(&change(alice(), DEVICE, 21, &[bob().pk]), &mut 0)
         .unwrap();
     assert_eq!(d.k.app_state(), AppState::Idle);
     assert_eq!(d.reloaded(), None);
@@ -767,11 +1006,13 @@ fn the_previous_app_takes_over_when_only_it_survives_an_owner_change() {
     let (a, b) = (alice(), bob());
     let (one, two) = (counter(1), counter(2));
     let mut d = Dev::blank();
-    d.k.accept_claim(&claim(10, &[a.pk, b.pk])).unwrap();
+    d.k.accept_claim(&claim(10, &[a.pk, b.pk]), &mut d.crashes)
+        .unwrap();
     d.push(&one.manifest(Some(b), 20), &one).unwrap();
     d.k.confirm().unwrap();
     d.push(&two.manifest(Some(a), 21), &two).unwrap(); // still on trial
-    d.k.change_owners(&change(a, DEVICE, 22, &[b.pk])).unwrap();
+    d.k.change_owners(&change(a, DEVICE, 22, &[b.pk]), &mut 0)
+        .unwrap();
     assert_eq!(d.reloaded(), Some(1));
     assert_eq!(
         (d.k.app_state(), d.k.seq_floor()),
@@ -805,13 +1046,13 @@ fn other_owner_changes_are_refused() {
         ("truncated", good[1..].to_vec(), Error::Malformed),
     ] {
         untouched(&mut d, what, |d| {
-            assert_eq!(d.k.change_owners(&c), Err(want), "{what}");
+            assert_eq!(d.k.change_owners(&c, &mut 0), Err(want), "{what}");
         });
     }
     let mut blank = Dev::blank();
-    assert_eq!(blank.k.change_owners(&good), Err(Error::NotClaimed));
-    d.k.change_owners(&good).unwrap();
-    assert_eq!(d.k.change_owners(&good), Err(Error::Replay));
+    assert_eq!(blank.k.change_owners(&good, &mut 0), Err(Error::NotClaimed));
+    d.k.change_owners(&good, &mut 0).unwrap();
+    assert_eq!(d.k.change_owners(&good, &mut 0), Err(Error::Replay));
 }
 
 // Pending uploads across ownership changes.
@@ -822,13 +1063,16 @@ fn a_pending_app_does_not_survive_a_change_of_ownership() {
     type Act = fn(&mut Dev);
     let acts: [(&str, bool, Act); 3] = [
         ("claim", false, |d| {
-            d.k.accept_claim(&claim(1, &[alice().pk])).unwrap()
-        }),
-        ("owner change", true, |d| {
-            d.k.change_owners(&change(alice(), DEVICE, 11, &[alice().pk]))
+            d.k.accept_claim(&claim(1, &[alice().pk]), &mut d.crashes)
                 .unwrap()
         }),
-        ("reset", true, |d| d.k.factory_reset().unwrap()),
+        ("owner change", true, |d| {
+            d.k.change_owners(&change(alice(), DEVICE, 11, &[alice().pk]), &mut 0)
+                .unwrap()
+        }),
+        ("reset", true, |d| {
+            d.k.factory_reset(&mut d.crashes).unwrap()
+        }),
     ];
     for (what, owned, act) in acts {
         let mut d = if owned { Dev::alices() } else { Dev::blank() };
@@ -854,11 +1098,14 @@ fn a_corrupt_device_refuses_everything_but_a_reset() {
         assert_eq!(d.booted, Err(Error::Corrupt));
         assert_eq!(d.k.ownership(), Ownership::Corrupt);
         assert_eq!((d.k.app_state(), d.answer()), (AppState::Idle, None));
-        assert_eq!(d.k.load(&mut arena), None);
+        assert_eq!(d.k.load(&mut arena, &mut 0), None);
         assert!(d.k.running().is_none());
         let request = claim(30, &[stranger().pk]);
         assert_eq!(d.k.check_claim(&request), Err(Error::Corrupt));
-        assert_eq!(d.k.accept_claim(&request), Err(Error::Corrupt));
+        assert_eq!(
+            d.k.accept_claim(&request, &mut d.crashes),
+            Err(Error::Corrupt)
+        );
         for key in [None, Some(alice())] {
             assert_eq!(d.k.offer(&c.manifest(key, 30)), Err(Error::Corrupt));
         }
@@ -867,10 +1114,10 @@ fn a_corrupt_device_refuses_everything_but_a_reset() {
         assert_eq!(d.k.confirm(), Err(Error::Corrupt));
         assert_eq!(d.k.app_failed(&mut 0), Err(Error::Corrupt));
         let request = change(alice(), DEVICE, 30, &[alice().pk]);
-        assert_eq!(d.k.change_owners(&request), Err(Error::Corrupt));
+        assert_eq!(d.k.change_owners(&request, &mut 0), Err(Error::Corrupt));
         assert_eq!(d.mutations(), Dev::running(1, 20).mutations());
     }
-    d.k.factory_reset().unwrap();
+    d.k.factory_reset(&mut d.crashes).unwrap();
     assert_eq!(d.k.ownership(), Ownership::Unclaimed);
     d.reset(false);
     assert_eq!(d.k.ownership(), Ownership::Unclaimed);
@@ -881,7 +1128,7 @@ fn a_corrupt_device_refuses_everything_but_a_reset() {
 #[test]
 fn a_reset_forgets_owners_apps_and_cells() {
     let mut d = Dev::running(1, 20);
-    d.k.factory_reset().unwrap();
+    d.k.factory_reset(&mut d.crashes).unwrap();
     for _ in 0..2 {
         assert_eq!(d.k.ownership(), Ownership::Unclaimed);
         assert_eq!((d.k.seq_floor(), d.k.app_state()), (0, AppState::Idle));
@@ -901,13 +1148,13 @@ fn unreadable_flash_is_corrupt_not_unclaimed() {
     d.flash.0.borrow_mut().dead = true;
     assert_eq!(d.commit(), Err(Error::Flash));
     assert_eq!(
-        d.k.change_owners(&change(alice(), DEVICE, 21, &[bob().pk])),
+        d.k.change_owners(&change(alice(), DEVICE, 21, &[bob().pk]), &mut 0),
         Err(Error::Flash)
     );
     assert_eq!(d.k.ownership(), Ownership::Corrupt);
     assert_eq!(
-        d.k.accept_claim(&claim(1, &[bob().pk])),
-        Err(Error::Corrupt)
+        d.k.accept_claim(&claim(1, &[bob().pk]), &mut d.crashes),
+        Err(Error::Flash)
     );
     d.reset(false);
     assert_eq!(
@@ -917,6 +1164,57 @@ fn unreadable_flash_is_corrupt_not_unclaimed() {
     d.flash.0.borrow_mut().power_on();
     d.reset(false);
     assert_eq!((d.answer(), d.k.owners()), (Some(1), &[alice().pk][..]));
+}
+
+/// Told apart from corruption, because the cure for that destroys everything.
+#[test]
+fn a_state_that_cannot_be_read_locks_the_device_until_it_can() {
+    for errors in 1..=2 {
+        let mut d = Dev::running(1, 20);
+        let mut k = Dev::kernel(&d.flash);
+        d.flash.0.borrow_mut().fail_reads = errors;
+        assert_eq!(k.boot(false, &mut 0), Ok(Booted::Normal), "{errors}");
+        assert_eq!(k.ownership(), Ownership::Claimed);
+        d.reset(false);
+        assert_eq!(d.answer(), Some(1));
+    }
+    let d = Dev::running(1, 20);
+    let mut k = Dev::kernel(&d.flash);
+    let mutations = d.mutations();
+    d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    assert_eq!(k.boot(false, &mut 0), Err(Error::Flash));
+    d.flash.0.borrow_mut().fail_reads = 0;
+    assert_eq!(k.ownership(), Ownership::Corrupt);
+    assert_eq!(
+        (k.ready(), k.last_error()),
+        (Err(Error::Flash), Some(Error::Flash))
+    );
+    let c = claim(30, &[stranger().pk]);
+    assert_eq!(k.check_claim(&c), Err(Error::Flash));
+    assert_eq!(k.accept_claim(&c, &mut 0), Err(Error::Flash));
+    assert_eq!(k.offer(&counter(2).manifest(None, 30)), Err(Error::Flash));
+    assert_eq!(d.mutations(), mutations);
+    // A restart is all it takes.
+    assert_eq!(k.boot(false, &mut 0), Ok(Booted::Normal));
+    assert_eq!((k.ready(), k.ownership()), (Ok(()), Ownership::Claimed));
+
+    let mut d = Dev::running(1, 20);
+    d.corrupt();
+    d.reset(false);
+    assert_eq!(d.k.ready(), Err(Error::Corrupt));
+}
+
+/// Blank flash means unclaimed, so it is not believed from a chip that just failed.
+#[test]
+fn a_blank_state_right_after_a_read_error_is_not_believed() {
+    let flash = Dev::on(SimFlash::new()).flash;
+    flash.0.borrow_mut().mem.fill(0xFF);
+    flash.0.borrow_mut().fail_reads = 1;
+    let mut k = Dev::kernel(&flash);
+    assert_eq!(k.boot(false, &mut 0), Err(Error::Flash));
+    assert_eq!(k.ownership(), Ownership::Corrupt);
+    assert_eq!(k.boot(false, &mut 0), Ok(Booted::Normal));
+    assert_eq!(k.ownership(), Ownership::Unclaimed);
 }
 
 /// A write that fails while the flash keeps working leaves the old state in charge.
@@ -936,16 +1234,19 @@ fn a_failed_write_leaves_the_old_state() {
 
     d.flash.0.borrow_mut().fail_next = true;
     let rotate = change(alice(), DEVICE, 21, &[bob().pk]);
-    assert_eq!(d.k.change_owners(&rotate), Err(Error::Flash));
+    assert_eq!(d.k.change_owners(&rotate, &mut 0), Err(Error::Flash));
     assert_eq!(d.k.owners(), &[alice().pk]);
     assert_eq!(d.reloaded(), Some(1));
 
     let mut d = Dev::blank();
     d.flash.0.borrow_mut().fail_next = true;
     let request = claim(10, &[alice().pk]);
-    assert_eq!(d.k.accept_claim(&request), Err(Error::Flash));
+    assert_eq!(
+        d.k.accept_claim(&request, &mut d.crashes),
+        Err(Error::Flash)
+    );
     assert_eq!(d.k.ownership(), Ownership::Unclaimed);
-    d.k.accept_claim(&request).unwrap();
+    d.k.accept_claim(&request, &mut d.crashes).unwrap();
 }
 
 #[test]

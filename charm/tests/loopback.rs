@@ -7,9 +7,11 @@ mod support;
 use binaric::bundle::BundleKeyFile;
 use charm::commands::{self, Clock, Cx, Push};
 use charm::link::Link;
+use charm::output::Clean;
 use charm::pack::pack;
 use common::{Dev, Host, BOARD, DEVICE};
 use kernel_core::app::App;
+use kernel_core::button::{Button, Press};
 use kernel_core::kernel::{AppState, Ownership};
 use kernel_core::proto::*;
 use kernel_core::Error;
@@ -49,8 +51,9 @@ struct Board {
     app: (i64, u32),
     /// Press BOOT this long after a prompt appears.
     press_after: Option<u64>,
-    prompt: Option<([u8; 8], u64)>,
+    button: Button,
     prompts: Vec<[u8; 8]>,
+    /// Begin to hold BOOT for a little over 10 seconds at this time.
     reset_at: Option<u64>,
     /// Hits the n-th request of this type.
     fault: Option<(u8, usize, Fault)>,
@@ -79,7 +82,7 @@ impl Board {
             unix: TODAY,
             app: (0, 0),
             press_after: Some(2000),
-            prompt: None,
+            button: Button::new(),
             prompts: vec![],
             reset_at: None,
             fault: None,
@@ -130,9 +133,14 @@ impl Board {
             }
         }
         let mut reply = [0; MAX_PAYLOAD];
-        let (mut n, action) = self
-            .s
-            .handle(&mut self.d.k, kind, payload, self.now, &mut reply);
+        let (mut n, action) = self.s.handle(
+            &mut self.d.k,
+            &mut self.d.crashes,
+            kind,
+            payload,
+            self.now,
+            &mut reply,
+        );
         match action {
             Action::None => {}
             Action::Commit => {
@@ -141,8 +149,8 @@ impl Board {
                 self.app = (0, 0);
             }
             Action::ClaimRequested(fp) => {
-                self.prompt = Some((fp, self.now));
                 self.prompts.push(fp);
+                self.s.prompt_shown(self.now);
             }
             Action::OwnersChanged => self.restart_app(),
         }
@@ -162,22 +170,27 @@ impl Board {
     fn run(&mut self, ms: u64) {
         for _ in 0..ms / 10 {
             self.now += 10;
-            if self.reset_at.is_some_and(|t| self.now >= t) {
-                self.reset_at = None;
-                self.d.k.factory_reset().unwrap();
-                self.s.reset();
-                self.restart_app();
-            }
-            if let Some(claim) = self.s.claim_bytes(self.now) {
-                let (_, since) = self.prompt.unwrap();
-                if self.press_after.is_some_and(|t| self.now - since >= t) {
-                    let r = self
-                        .d
-                        .k
-                        .accept_claim(self.swapped_claim.as_deref().unwrap_or(claim));
-                    self.s.finish_claim(r.is_ok());
+            let prompt = self.s.prompt_since(self.now);
+            let within = |t: Option<u64>, ms| t.is_some_and(|t| (t..t + ms).contains(&self.now));
+            let press = prompt.zip(self.press_after).map(|(p, after)| p + after);
+            let down = within(self.reset_at, 10_100) || within(press, 200);
+            match self.button.sample(down, self.now, prompt) {
+                Some(Press::Held10s) => {
+                    // As in the firmware, a failed reset is shown and left for the user to repeat.
+                    let _ = self.d.k.factory_reset(&mut self.d.crashes);
+                    self.s.reset(self.now);
                     self.restart_app();
                 }
+                Some(Press::Pressed) => {
+                    let claim = self.s.claim_bytes(self.now).unwrap();
+                    let claim = self.swapped_claim.as_deref().unwrap_or(claim);
+                    let r = self.d.k.accept_claim(claim, &mut self.d.crashes);
+                    self.s.finish_claim(r.is_ok(), self.now);
+                    self.restart_app();
+                }
+                None => {}
+            }
+            if self.s.claim_bytes(self.now).is_some() {
                 continue; // the app pauses under a prompt
             }
             self.tick();
@@ -202,6 +215,7 @@ impl Board {
         }) {
             Ok((_, _, next)) => {
                 self.app = (next, good + 1);
+                self.d.k.healthy(self.now, &mut self.d.crashes);
                 if good + 1 == 100 {
                     self.d.k.confirm().unwrap();
                 }
@@ -263,7 +277,7 @@ impl Cable {
         let r = f(&mut Cx {
             link: &mut link,
             clock: &mut self.clone(),
-            out: &mut out,
+            out: Clean::new(&mut out),
         });
         let r = r.map_err(|e| format!("{e:#}"));
         (String::from_utf8(out).unwrap(), r)
@@ -279,11 +293,13 @@ impl Cable {
     }
     fn owners(&self, key: &BundleKeyFile, keys: &[&BundleKeyFile]) -> Said {
         let keys: Vec<_> = keys.iter().map(|k| public(k)).collect();
-        self.command(|cx| commands::owners(cx, key, &keys))
+        self.command(|cx| commands::owners(cx, commands::Device(DEVICE), key, &keys, false))
     }
     fn push_with(&self, bnr: &[u8], root: Option<&str>, f: impl FnOnce(&mut Push)) -> Said {
         let mut p = Push {
             app: pack(bnr, root, &[]).unwrap(),
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: None,
             save_manifest: None,
             raw_manifest: None,
@@ -406,7 +422,11 @@ fn a_claim_needs_the_button() {
     c.set(|b| b.press_after = None);
     failed(c.claim(&[&key(1)]), &["not pressed", "unclaimed"]);
     assert_eq!(c.ownership(), Ownership::Unclaimed);
-    c.set(|b| b.press_after = Some(29_000));
+    failed(c.claim(&[&key(1)]), &["a moment ago"]);
+    c.set(|b| {
+        b.run(3000);
+        b.press_after = Some(29_000);
+    });
     c.claim(&[&key(1)]).1.unwrap();
 }
 
@@ -543,10 +563,12 @@ fn a_failure_of_the_same_app_as_before_is_noticed() {
         let mut cx = Cx {
             link: &mut Arm(cx.link, c.clone()),
             clock: cx.clock,
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         let push = Push {
             app: pack(&four_cells(1), Some("root"), &[])?,
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
@@ -577,15 +599,292 @@ fn a_corrupt_device_says_so() {
     failed(c.claim(&[&key(1)]), &["corrupt"]);
 }
 
+// Devices that lie.
+
+/// A hostile device must not get a signature that is good for another one.
+#[test]
+fn owners_are_changed_only_on_the_device_the_user_named() {
+    let c = in_use();
+    let (keys, k) = ([public(&key(1)), public(&key(2))], key(1));
+    let mine = commands::parse_device("24:6F:28:01:02:03").unwrap();
+    assert_eq!(mine, commands::Device(DEVICE));
+    has(&c.status(), &["device: 246f28010203\n"]);
+    for other in [[9, 8, 7, 6, 5, 4, 0, 0], [0x24, 0x6f, 0x28, 1, 2, 3, 0, 1]] {
+        c.set(|b| b.s.identify(BOARD, other));
+        let said = c.command(|cx| commands::owners(cx, mine, &k, &keys, false));
+        failed(said, &["not 246f28010203", "nothing was signed"]);
+    }
+    assert_eq!(c.uploads(OWNERS), 0);
+    c.set(|b| b.s.identify(BOARD, DEVICE));
+    let id = |k: u8| format!("new owner: {}\n", &key(k).pubkey_hex[..16]);
+    let said = c.command(|cx| commands::owners(cx, mine, &k, &keys, false));
+    worked(said, &["device: 246f28010203\n", &id(1), &id(2)]);
+}
+
+#[test]
+fn an_app_is_signed_only_for_the_board_the_user_named() {
+    let c = in_use();
+    c.set(|b| b.s.identify(*b"other\x1b[2", DEVICE));
+    failed(
+        c.push(2, Some(&key(1))),
+        &["is a other\\u{1b}[2, not a fnk0104"],
+    );
+    assert_eq!(c.uploads(MANIFEST), 0);
+    // Even when told to, it is the user's word that is signed.
+    let said = c.push_with(&four_cells(2), Some("root"), |p| {
+        p.key = Some(key(1));
+        p.board = commands::Board(*b"other\x1b[2");
+    });
+    failed(said, &["another type of board"]);
+    // The terminal is safe from it.
+    let status = c.status();
+    assert!(!status.contains('\x1b'), "{status}");
+}
+
+#[test]
+fn a_device_far_ahead_of_the_clock_gets_no_signature() {
+    let claimed_at = |floor: u64| {
+        let mut d = Dev::blank();
+        let claim = common::claim(floor as u32, &[public(&key(1))]);
+        d.k.accept_claim(&claim, &mut d.crashes).unwrap();
+        Board::on(d)
+    };
+    // The clock moves on by up to a second before it is read.
+    let c = claimed_at(TODAY + 86_400 - 1);
+    c.push(1, Some(&key(1))).1.unwrap();
+    let c = claimed_at(TODAY + 86_400 + 100);
+    let need = ["2 day(s) ahead", "--allow-future-seq"];
+    failed(c.push(1, Some(&key(1))), &need);
+    failed(c.owners(&key(1), &[&key(2)]), &need);
+    assert_eq!((c.uploads(MANIFEST), c.uploads(OWNERS)), (0, 0));
+    let keys = [public(&key(2))];
+    let device = commands::Device(DEVICE);
+    let said = c.command(|cx| commands::owners(cx, device, &key(1), &keys, true));
+    worked(said, &["1 owner key(s)"]);
+}
+
+#[test]
+fn boards_and_devices_are_read_strictly() {
+    assert_eq!(commands::parse_board("fnk0104").unwrap().0, BOARD);
+    for bad in ["", "ninechars", "a b", "\u{e4}"] {
+        assert!(commands::parse_board(bad).is_err(), "{bad}");
+    }
+    for bad in [
+        "",
+        "246f2801020",
+        "246f280102030000",
+        "+46f28010203",
+        "\u{e4}46f280102",
+    ] {
+        assert!(commands::parse_device(bad).is_err(), "{bad}");
+    }
+}
+
+/// Text from a bundle may not reach the terminal as anything but text.
+#[test]
+fn names_from_a_bundle_cannot_forge_output() {
+    let c = blank();
+    let (out, r) = c.push_with(&trap(), None, |p| {
+        let root = p.app.root;
+        p.app
+            .names
+            .insert(root, "x\nconfirmed: the app runs\x1b[1A".into());
+    });
+    r.unwrap_err();
+    has(&out, &["x\\nconfirmed: the app runs\\u{1b}[1A"]);
+    assert!(
+        !out.contains("\nconfirmed") && !out.contains('\x1b'),
+        "{out}"
+    );
+}
+
+// Flash that fails.
+
+fn unreadable_state(b: &mut Board) {
+    b.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    b.d.reset(false);
+    b.d.flash.0.borrow_mut().fail_reads = 0;
+}
+
+/// A factory reset would destroy what a restart brings back.
+#[test]
+fn a_state_that_could_not_be_read_calls_for_a_restart() {
+    let c = in_use();
+    c.set(unreadable_state);
+    has(&c.status(), &["state: corrupt\n", "Restart it first"]);
+    let refused = |said: Said| {
+        let e = said.1.unwrap_err();
+        has(&e.to_lowercase(), &["restart it"]);
+        assert!(!e.contains("only a factory reset"), "{e}");
+    };
+    refused(c.push(2, Some(&key(1))));
+    refused(c.owners(&key(1), &[&key(2)]));
+    refused(c.claim(&[&key(1)]));
+    assert_eq!((c.uploads(MANIFEST), c.uploads(OWNERS)), (0, 0));
+    let (out, _) = c.command(commands::reset);
+    assert!(
+        out.find("Restart it first") < out.find("Hold BOOT"),
+        "{out}"
+    );
+    c.set(|b| b.d.reset(false));
+    has(&c.status(), &["state: claimed\n", "app: confirmed "]);
+}
+
+/// Neither "changed" nor "not changed" is known then.
+#[test]
+fn a_state_lost_in_the_middle_of_a_change_is_unknown() {
+    let unknown = ["not known whether", "Restart it"];
+    let c = in_use();
+    let p = two(Some(key(1)));
+    c.fault(COMMIT, 0, Fault::LoseReply);
+    let said = after(&c, COMMIT, unreadable_state, |cx| commands::push(cx, &p));
+    failed(said, &unknown);
+
+    let c = in_use();
+    c.fault(END, 0, Fault::LoseReply);
+    let (keys, device) = ([public(&key(2))], commands::Device(DEVICE));
+    let said = after(&c, END, unreadable_state, |cx| {
+        commands::owners(cx, device, &key(1), &keys, false)
+    });
+    failed(said, &unknown);
+
+    let c = blank();
+    let keys = [public(&key(1))];
+    let said = after(&c, END, unreadable_state, |cx| commands::claim(cx, &keys));
+    failed(said, &unknown);
+}
+
+/// Runs a command, and `f` on the board after the first reply to a request of type `kind`.
+fn after(
+    c: &Cable,
+    kind: u8,
+    f: impl FnOnce(&mut Board),
+    command: impl FnOnce(&mut Cx) -> anyhow::Result<()>,
+) -> Said {
+    struct Hook<'a, F>(&'a mut dyn charm::link::Transport, Cable, u8, Option<F>);
+    impl<F: FnOnce(&mut Board)> charm::link::Transport for Hook<'_, F> {
+        fn request(&mut self, kind: u8, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+            let r = self.0.request(kind, payload);
+            if kind == self.2 {
+                if let Some(f) = self.3.take() {
+                    self.1.set(f);
+                }
+            }
+            r
+        }
+    }
+    c.command(|cx| {
+        command(&mut Cx {
+            link: &mut Hook(cx.link, c.clone(), kind, Some(f)),
+            clock: cx.clock,
+            out: Clean::new(&mut cx.out),
+        })
+    })
+}
+/// The app restarts, but flash cannot be read.
+fn unreadable(b: &mut Board) {
+    b.d.flash.0.borrow_mut().fail_reads = usize::MAX;
+    b.restart_app();
+    b.d.flash.0.borrow_mut().fail_reads = 0;
+}
+fn two(key: Option<BundleKeyFile>) -> Push {
+    Push {
+        app: pack(&four_cells(2), Some("root"), &[]).unwrap(),
+        board: commands::Board(BOARD),
+        allow_future_seq: false,
+        key,
+        save_manifest: None,
+        raw_manifest: None,
+    }
+}
+
+/// The device idles, but it still has the app, so this is no rollback.
+#[test]
+fn an_app_that_cannot_be_read_is_not_called_rolled_back() {
+    for (c, k) in [(in_use(), Some(key(1))), (blank(), None)] {
+        let p = two(k);
+        let (out, r) = after(&c, COMMIT, unreadable, |cx| commands::push(cx, &p));
+        let e = r.unwrap_err();
+        has(&e, &["was installed", "could not load", "runs no app"]);
+        assert!(!e.contains("rolled back"), "{out}{e}");
+        c.set(|b| b.restart_app());
+        assert_eq!(c.answer(), Some(112));
+    }
+}
+
+/// With no floor and no running app, an unclaimed device gives nothing to go by.
+#[test]
+fn a_lost_commit_to_an_unreadable_unclaimed_device_is_unknown() {
+    let c = blank();
+    c.fault(COMMIT, 0, Fault::LoseReply);
+    let p = two(None);
+    let said = after(&c, COMMIT, unreadable, |cx| commands::push(cx, &p));
+    failed(said, &["not known whether", "Restart"]);
+}
+
+#[test]
+fn an_app_that_cannot_be_read_is_not_called_removed() {
+    let c = in_use();
+    let keys = [public(&key(1)), public(&key(2))];
+    let (out, r) = after(&c, END, unreadable, |cx| {
+        commands::owners(cx, commands::Device(DEVICE), &key(1), &keys, false)
+    });
+    r.unwrap();
+    has(
+        &out,
+        &["2 owner key(s)", "warning: it runs no app now", "restart"],
+    );
+    assert!(!out.contains("was removed"), "{out}");
+    c.set(|b| b.restart_app());
+    assert_eq!(c.answer(), Some(111));
+}
+
+/// A failed reset leaves the device owned, and the user must know to repeat it.
+#[test]
+fn a_failed_reset_is_noticed_and_can_be_repeated() {
+    let broken = || {
+        let c = in_use();
+        c.set(|b| {
+            b.reset_at = Some(b.now + 5000);
+            let mut flash = b.d.flash.0.borrow_mut();
+            flash.drop_at = Some(flash.mutations + 1); // the second sector is not erased
+        });
+        c
+    };
+    let c = broken();
+    let (out, r) = c.command(commands::reset);
+    has(&r.unwrap_err(), &["was not reset", "claimed", "no app"]);
+    has(&out, &["warning: the reset may have failed; hold BOOT"]);
+    assert_eq!(out.matches("warning").count(), 1, "{out}");
+    assert!(!out.contains("\nunclaimed\n"), "{out}");
+
+    let c = broken();
+    let again = |b: &mut Board| b.reset_at = Some(b.now + 60_000);
+    // Holds BOOT again once the first attempt is over.
+    c.set(|b| b.run(16_000));
+    c.set(again);
+    worked(c.command(commands::reset), &["\nunclaimed\n"]);
+}
+
 // Sequence numbers.
 
 #[test]
 fn sequence_numbers_follow_the_clock_and_the_floor() {
     let c = in_use();
-    // A second PC whose clock is behind still gets through.
+    // A second PC whose clock is a little behind still gets through.
+    c.set(|b| b.unix = TODAY - 80_000);
+    let floor = c.floor();
+    c.push(1, Some(&key(1))).1.unwrap();
+    assert_eq!(c.floor(), floor + 1);
+    // One that is far behind has to say so.
     c.set(|b| b.unix = 1000);
     let floor = c.floor();
     let said = c.push(2, Some(&key(1)));
+    failed(said, &["day(s) ahead", "clock", "--allow-future-seq"]);
+    let said = c.push_with(&four_cells(2), Some("root"), |p| {
+        p.key = Some(key(1));
+        p.allow_future_seq = true;
+    });
     worked(said, &["warning: this PC's clock is before 2026"]);
     assert_eq!(c.floor(), floor + 1);
     // Later the clock leads again.
@@ -606,7 +905,7 @@ fn the_last_sequence_number_is_never_used() {
     }
     let mut d = Dev::blank();
     let claim = common::claim(u32::MAX - 1, &[public(&key(1))]);
-    d.k.accept_claim(&claim).unwrap();
+    d.k.accept_claim(&claim, &mut d.crashes).unwrap();
     let c = Board::on(d);
     failed(c.push(1, Some(&key(1))), &["used up"]);
     failed(c.owners(&key(1), &[&key(2)]), &["used up"]);
@@ -693,6 +992,8 @@ fn a_device_that_falls_silent_after_a_commit_is_reported_as_unknown() {
     let app = pack(&four_cells(2), Some("root"), &[]).unwrap();
     let push = Push {
         app,
+        board: commands::Board(BOARD),
+        allow_future_seq: false,
         key: Some(key(1)),
         save_manifest: None,
         raw_manifest: None,
@@ -713,7 +1014,7 @@ fn a_device_that_falls_silent_after_a_commit_is_reported_as_unknown() {
         let mut cx = Cx {
             link: &mut link,
             clock: cx.clock,
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         commands::push(&mut cx, &push)
     });
@@ -805,10 +1106,12 @@ fn an_app_still_on_trial_is_not_called_confirmed() {
         let mut cx = Cx {
             link: cx.link,
             clock: &mut Slow(cx.clock, c.clone()),
-            out: cx.out,
+            out: Clean::new(&mut cx.out),
         };
         let push = Push {
             app: pack(&four_cells(2), Some("root"), &[])?,
+            board: commands::Board(BOARD),
+            allow_future_seq: false,
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
@@ -849,6 +1152,7 @@ fn the_program_prints_the_status_and_fails_on_a_refusal() {
             run(&["status"]),
             run(&["push", &app]),
             run(&["push", "missing.bnr"]),
+            run(&["owners", "--key", "k", "--owner", "o"]),
         ]
     });
     let device = in_use();
@@ -862,11 +1166,13 @@ fn the_program_prints_the_status_and_fails_on_a_refusal() {
         }
     }
     std::fs::remove_file(&file).unwrap();
-    let [status, push, missing] = programs.join().unwrap();
+    let [status, push, missing, owners] = programs.join().unwrap();
     assert_eq!(status.0, Some(0), "{}", status.2);
     has(&status.1, &["state: claimed\n", "app: confirmed "]);
     assert_eq!(push.0, Some(1), "{}", push.1);
     has(&push.2, &["error: refused by the device", "--key"]);
     assert_eq!(missing.0, Some(1));
     has(&missing.2, &["cannot read missing.bnr"]);
+    assert_eq!(owners.0, Some(2));
+    has(&owners.2, &["--device"]);
 }

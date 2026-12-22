@@ -55,6 +55,7 @@ pub fn error_from_code(code: u8) -> Option<Error> {
         BadRequest,
         AwaitingPresence,
         AppFailed,
+        TooSoon,
     ]
     .into_iter()
     .find(|e| *e as u8 == code)

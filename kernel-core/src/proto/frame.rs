@@ -65,6 +65,12 @@ pub fn find_frame(b: &[u8]) -> (usize, Option<usize>) {
 
 /// Finds frames in a stream, a byte at a time. After noise or a bad check it looks for the next
 /// frame in the bytes it already has, so damage never costs an undamaged frame.
+///
+/// That can make one byte expensive: if it completes a full buffer of nested false frames, each
+/// of them is hashed. Impossible lengths are skipped, and magics cannot overlap, so that is less
+/// than 525 hashes of together less than 276 KB, and then the buffer is empty again. A hostile
+/// stream can cost about 1 KB of hashing for every 2 bytes, so the caller must limit how many
+/// bytes it pushes before it does other work and feeds the watchdog.
 pub struct Decoder {
     buf: [u8; MAX_FRAME],
     len: usize,
