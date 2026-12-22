@@ -1,0 +1,69 @@
+Third-party notices
+===================
+
+This project is licensed under MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). Firmware images
+built from it also contain the third-party material below, which is stored in this repository.
+
+They also contain Rust crates that Cargo downloads, among them blake3 and the esp-rs crates, and
+parts of the compiler's runtime libraries. Those are NOT listed here. Before distributing an image,
+collect their notices too. In the directory of the firmware crate, this lists the crates:
+
+    cargo tree --edges normal --format '{p} {l}'
+
+
+mldsa-native
+------------
+
+ML-DSA-87 signature verification, compiled from mldsa87-verify/csrc.
+Source:   https://github.com/pq-code-package/mldsa-native, release v2.1.0, not modified
+License:  Apache-2.0 OR ISC OR MIT; used here under MIT. The full text of all three, with
+          upstream's remarks on the origin of the code, is in mldsa87-verify/csrc/LICENSE.
+
+Copyright (c) The mldsa-native project authors
+Copyright (c) The mlkem-native project authors
+Copyright (c) 2020 Dougall Johnson
+Copyright (c) 2022 Arm Limited
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Wycheproof
+----------
+
+One test vector, used by the self-test: kernel-core/src/self_test.bin, and the message and context
+in kernel-core/src/self_test.rs.
+Source:   https://github.com/C2SP/wycheproof, commit 20b256949ea8f21a11375619b1825027ca0668bd,
+          testvectors_v1/mldsa_87_verify_test.json, case 3
+Changes:  public key and signature converted from hexadecimal JSON to one binary file
+License:  Apache-2.0, see LICENSE-APACHE. Upstream has no NOTICE file.
+
+
+BLAKE3
+------
+
+Nine hashes from the official test vectors, used by the self-test: kernel-core/src/self_test.rs.
+Source:   https://github.com/BLAKE3-team/BLAKE3, release 1.8.7, test_vectors/test_vectors.json
+License:  CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception; used here under CC0-1.0
+
+
+Test data that is not in firmware images
+----------------------------------------
+
+mldsa87-verify/tests/vectors holds more vectors, from NIST and Wycheproof. Only tests and the test
+firmware in tools/emulator contain them. mldsa87-verify/README.md names their sources and licenses.
