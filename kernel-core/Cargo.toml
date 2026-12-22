@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
 blake3 = { version = "1", default-features = false, features = ["pure"] }
-fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-87"] }
+mldsa87-verify = { path = "../mldsa87-verify" }
 
 [dev-dependencies]
 binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }

@@ -1,9 +1,6 @@
 use crate::{Error, Result};
-use fips204::ml_dsa_87::PublicKey;
-use fips204::traits::{SerDes, Verifier};
 
-pub const PK_LEN: usize = 2592;
-pub const SIG_LEN: usize = 4627;
+pub use mldsa87_verify::{PK_LEN, SIG_LEN};
 pub const ALG_NONE: u8 = 0;
 pub const ALG_MLDSA87: u8 = 2;
 pub type OwnerKey = [u8; PK_LEN];
@@ -30,10 +27,10 @@ pub fn verify<'k>(
     let sig: &[u8; SIG_LEN] = sig.try_into().map_err(|_| Error::Malformed)?;
     let mut verdict = Err(Error::UnknownKey);
     for pk in keys.filter(|k| key_id(k) == id) {
-        verdict = match PublicKey::try_from_bytes(*pk) {
-            Ok(k) if k.verify(msg, sig, ctx) => return Ok(()),
-            _ => Err(Error::BadSignature),
-        };
+        if mldsa87_verify::verify(pk, msg, ctx, sig) {
+            return Ok(());
+        }
+        verdict = Err(Error::BadSignature);
     }
     verdict
 }
