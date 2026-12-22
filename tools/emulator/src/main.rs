@@ -1,0 +1,136 @@
+//! Runs the kernel's core on an emulated ESP32-S3, see `run.sh`. The flash is an array in RAM.
+
+#![no_std]
+#![no_main]
+#![allow(static_mut_refs)] // one thread, no interrupts
+
+use binaric_embed::{EmbedHost, VmScratch};
+use core::mem::MaybeUninit;
+use esp_println::println;
+use kernel_core::app::{App, Layout, ARENA};
+use kernel_core::cells::SLOT;
+use kernel_core::flash::{Flash, CELLS_BASE, SECTOR, STATE_BASE};
+use kernel_core::kernel::{AppState, Booted, Config, Kernel};
+use kernel_core::{Error, Result};
+
+esp_bootloader_esp_idf::esp_app_desc!();
+
+macro_rules! built {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name))
+    };
+}
+static MANIFEST: &[u8] = built!("manifest.bin");
+static CELLS: [&[u8]; 2] = [built!("cell0.bin"), built!("cell1.bin")];
+const TICKS: i64 = 100;
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    println!("FAIL {}", info);
+    loop {}
+}
+
+/// The state and the first two cell slots. The other slots are always empty.
+const FLASH: usize = (CELLS_BASE - STATE_BASE + 2 * SLOT) as usize;
+static mut FLASH_MEM: [u8; FLASH] = [0; FLASH];
+struct RamFlash;
+impl Flash for RamFlash {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<()> {
+        let at = (off - STATE_BASE) as usize;
+        match unsafe { FLASH_MEM.get(at..at + buf.len()) } {
+            Some(mem) => buf.copy_from_slice(mem),
+            None => buf.fill(0xff),
+        }
+        Ok(())
+    }
+    fn erase_sector(&mut self, off: u32) -> Result<()> {
+        let at = (off - STATE_BASE) as usize;
+        let mem = unsafe { FLASH_MEM.get_mut(at..at + SECTOR as usize) };
+        mem.ok_or(Error::Flash)?.fill(0xff);
+        Ok(())
+    }
+    fn write(&mut self, off: u32, bytes: &[u8]) -> Result<()> {
+        let at = (off - STATE_BASE) as usize;
+        let mem = unsafe { FLASH_MEM.get_mut(at..at + bytes.len()) };
+        for (m, b) in mem.ok_or(Error::Flash)?.iter_mut().zip(bytes) {
+            *m &= *b;
+        }
+        Ok(())
+    }
+}
+
+/// The test app uses no hardware.
+struct NoHardware;
+impl EmbedHost for NoHardware {
+    fn stdout_write(&mut self, _: &str) {}
+    fn kv_get(&mut self, _: &str) -> i64 {
+        0
+    }
+    fn kv_put(&mut self, _: &str, _: i64) {}
+    fn clock_now_ms(&mut self) -> i64 {
+        0
+    }
+}
+
+const fn kernel() -> Kernel<RamFlash> {
+    Kernel::new(
+        RamFlash,
+        Config {
+            target: *b"emulator",
+            device_id: [0; 8],
+        },
+    )
+}
+static mut KERNEL: Kernel<RamFlash> = kernel();
+static mut SCRATCH: MaybeUninit<VmScratch<160, 1024>> = MaybeUninit::uninit();
+#[esp_hal::ram(reclaimed)]
+static mut ARENA_MEM: MaybeUninit<[u8; ARENA]> = MaybeUninit::uninit();
+
+/// Not inlined, so that its 34 KB `App` is not on the stack during `commit` and `load`.
+#[inline(never)]
+fn run(k: &Kernel<RamFlash>, arena: &[u8; ARENA], layout: &Layout) {
+    let app = App::validate(arena, layout, &k.running().unwrap()).unwrap();
+    let scratch = unsafe { SCRATCH.write(VmScratch::new()) };
+    let mut state = 0;
+    for tick in 0..TICKS {
+        let (ok, err, next) = app.tick(&mut NoHardware, scratch, tick, state).unwrap();
+        assert_eq!((ok, err), (true, 0));
+        state = next;
+    }
+    assert_eq!(state, 3 * TICKS);
+}
+
+#[esp_hal::main]
+fn main() -> ! {
+    // No `esp_hal::init`: it waits for hardware that the emulator lacks.
+    kernel_core::self_test::self_test().unwrap();
+    println!("self-test passed");
+
+    let k = unsafe { &mut KERNEL };
+    let arena = unsafe {
+        FLASH_MEM.fill(0xff);
+        ARENA_MEM.write([0; ARENA])
+    };
+    let crashes = &mut 0;
+    assert_eq!(k.boot(false, crashes), Ok(Booted::Normal));
+    assert_eq!(k.load(arena, crashes), None);
+    assert_eq!(k.offer(MANIFEST), Ok(0b11));
+    for cell in CELLS {
+        k.put_cell(cell).unwrap();
+    }
+    let layout = k.commit(arena, crashes).unwrap();
+    run(k, arena, &layout);
+    k.confirm().unwrap();
+    println!("push passed");
+
+    // A restart: only the flash survives.
+    static FRESH: Kernel<RamFlash> = kernel();
+    unsafe { core::ptr::copy_nonoverlapping(&FRESH, k, 1) };
+    arena.fill(0);
+    assert_eq!(k.boot(false, crashes), Ok(Booted::Normal));
+    let layout = k.load(arena, crashes).unwrap();
+    assert_eq!(k.app_state(), AppState::Confirmed);
+    run(k, arena, &layout);
+    println!("PASS");
+    loop {}
+}

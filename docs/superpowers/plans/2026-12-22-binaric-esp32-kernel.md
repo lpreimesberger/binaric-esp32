@@ -64,6 +64,7 @@ firmware/                  standalone crate, channel "esp"
   src/usb.rs               non-blocking frame I/O
   src/ui.rs                claim prompt, reset countdown, idle screen
 tools/stack.py             worst-case stack of functions in a firmware image
+tools/emulator/run.sh      self-test, push and restart on an emulated ESP32-S3, no board needed
 tools/install.sh           backup and first install; --kernel-only for later
 examples/                  demo apps for the acceptance run
 ```
@@ -1210,7 +1211,7 @@ Run: `timeout 110 cargo test --workspace && timeout 110 cargo clippy --workspace
 - [ ] **Step 5: Run loop**
 
 ```text
-init board; enable the 10 s watchdog; kernel.boot()
+init board; enable the 10 s watchdog; self_test(), and stop here if it fails; kernel.boot()
     # boot gets the reset reason and the RTC-memory crash counter; set that to 0 at power-on
 loop:                                      # one app lifetime
     layout = kernel.load(arena)            # None -> idle screen
