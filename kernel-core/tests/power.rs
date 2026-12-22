@@ -290,3 +290,64 @@ fn first_boot() {
         }
     }
 }
+
+// Lost writes: the chip reports success for a mutation that did nothing.
+
+/// Loses each mutation of `op` in turn. Success must mean that the change is in flash, and
+/// after a failure the device must be as before or after.
+fn lose_every_write(base: &SimFlash, op: impl Fn(&mut Dev) -> Result<()>) {
+    let mut clean = Dev::on(base.clone());
+    let before = clean.view();
+    clean.flash.0.borrow_mut().mutations = 0;
+    op(&mut clean).unwrap();
+    let count = clean.mutations();
+    let after = Dev::on(clean.snapshot()).view();
+    assert_ne!(before, after);
+    let mut failures = 0;
+    for n in 0..count {
+        let mut d = Dev::on(base.clone());
+        d.flash.0.borrow_mut().mutations = 0;
+        d.flash.0.borrow_mut().drop_at = Some(n);
+        let r = op(&mut d);
+        let live = d.k.ownership();
+        let view = Dev::on(d.snapshot()).view();
+        assert_eq!(live, view.ownership, "mutation {n}: RAM and flash disagree");
+        match r {
+            Ok(()) => assert_eq!(view, after, "mutation {n} was lost"),
+            Err(e) => {
+                assert_eq!(e, Error::Flash, "mutation {n}");
+                assert!(view == before || view == after, "mutation {n}: {view:?}");
+                failures += 1;
+            }
+        }
+    }
+    assert!(failures >= 2, "a lost body or header must be noticed");
+}
+
+#[test]
+fn a_lost_write_is_never_a_successful_claim() {
+    let request = claim(10, &[alice().pk]);
+    lose_every_write(&Dev::blank().snapshot(), |d| d.k.accept_claim(&request));
+}
+
+#[test]
+fn a_lost_write_is_never_a_successful_owner_change() {
+    let base = Dev::running(1, 20).snapshot();
+    let request = change(alice(), DEVICE, 21, &[bob().pk]);
+    lose_every_write(&base, |d| d.k.change_owners(&request));
+}
+
+#[test]
+fn a_lost_write_is_never_a_successful_commit() {
+    let base = Dev::running(1, 20).snapshot();
+    lose_every_write(&base, pusher(2, 21));
+    let mut d = Dev::on(base);
+    d.push_counter(2, 21).unwrap();
+    lose_every_write(&d.snapshot(), |d| d.k.confirm());
+}
+
+#[test]
+fn a_lost_write_is_never_a_successful_reset() {
+    // Without an app, so that `before` holds until the state is written.
+    lose_every_write(&Dev::alices().snapshot(), |d| d.k.factory_reset());
+}

@@ -6,6 +6,7 @@ use crate::{Error, Result};
 
 pub const BANK: usize = 32 * 1024;
 const HEAD: usize = 64; // magic, format, generation, body length, BLAKE3 at 16..48, zeros
+const CHUNK: usize = 256;
 const MAX_TRIAL: u8 = 3;
 /// The last generation that is written or loaded.
 const MAX_GENERATION: u32 = u32::MAX - 3;
@@ -111,6 +112,20 @@ fn valid_end(buf: &[u8]) -> Option<usize> {
     ok.then_some(end)
 }
 
+/// Whether flash now holds `want`. It reads in small pieces, because the only buffer the size of
+/// a bank holds `want` itself.
+fn reads_back(f: &mut impl Flash, base: u32, want: &[u8]) -> Result<bool> {
+    let mut got = [0; CHUNK];
+    for (i, want) in want.chunks(CHUNK).enumerate() {
+        let got = &mut got[..want.len()];
+        f.read(base + (i * CHUNK) as u32, got)?;
+        if got != want {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Default for State {
     fn default() -> Self {
         Self::new()
@@ -208,7 +223,7 @@ impl State {
         Ok(Loaded::Valid)
     }
 
-    /// Writes the older bank, header last. On error, reload before trusting `self` again.
+    /// Writes the older bank, header last, and reads it back. On error, reload before trusting `self` again.
     pub fn save(&mut self, f: &mut impl Flash, buf: &mut [u8]) -> Result<()> {
         self.write(f, buf, false)
     }
@@ -255,6 +270,9 @@ impl State {
         }
         f.write(base + HEAD as u32, &buf[HEAD..end])?;
         f.write(base, &buf[..HEAD])?;
+        if !reads_back(f, base, &buf[..end])? {
+            return Err(Error::Flash);
+        }
         (self.generation, self.bank, self.unsynced) = (generation, bank, unsynced);
         Ok(())
     }

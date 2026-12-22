@@ -95,7 +95,9 @@ impl Flash for SimFlash {
         let n = self.mutate(bytes.len())?;
         let a = Self::at(off);
         for (m, b) in self.mem[a..a + n].iter_mut().zip(bytes) {
-            assert_eq!(*m & *b, *b, "write without erase");
+            // After a lost erase the bits just mix, as on the chip.
+            let erased = *m & *b == *b || self.drop_at.is_some();
+            assert!(erased, "write without erase");
             *m &= *b;
         }
         if self.dead {

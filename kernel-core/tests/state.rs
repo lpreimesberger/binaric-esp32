@@ -322,3 +322,31 @@ fn an_unloadable_trial_count_is_never_written() {
     s.save(&mut f, &mut buf).unwrap();
     assert_eq!(load(&mut f).1.trial, 3);
 }
+
+/// A worn chip can report success for a write that did nothing.
+#[test]
+fn a_save_that_did_not_land_is_an_error() {
+    let mut buf = vec![0; BANK];
+    let mut base = one_bank();
+    let mut s = load(&mut base).1;
+    s.set_owners([[7; 2592]].iter()).unwrap();
+    s.save_both(&mut base, &mut buf).unwrap(); // both banks now have something to erase
+    let mut failures = 0;
+    for n in 0..10 {
+        let mut f = base.clone();
+        f.power_on();
+        let mut s = load(&mut f).1;
+        s.set_owners([[8; 2592]].iter()).unwrap();
+        s.seq_floor = 6;
+        f.drop_at = Some(n);
+        let r = s.save(&mut f, &mut buf);
+        failures += usize::from(r == Err(Error::Flash));
+        let (l, s) = load(&mut f);
+        let want = if r.is_ok() { (6, 8) } else { (5, 7) };
+        assert_eq!(l, Loaded::Valid);
+        assert_eq!((s.seq_floor, s.owners()[0][0]), want, "mutation {n}");
+    }
+    // The erase of the sector in use, the body and the header. Lost erases of blank sectors
+    // do no harm.
+    assert_eq!(failures, 3);
+}
