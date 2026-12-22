@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["kernel-core"]
+exclude = ["firmware"]
+
+[profile.test]
+opt-level = 2
