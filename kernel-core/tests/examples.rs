@@ -42,8 +42,11 @@ impl EmbedHost for Screen {
     }
 }
 
-/// Runs the given ticks, and returns their results and what they drew.
-fn run(c: &Cells, ticks: &[i64]) -> Vec<(Result<(bool, i64, i64)>, Vec<String>)> {
+/// The result of a tick, and what it drew.
+type Ticked = (Result<(bool, i64, i64)>, Vec<String>);
+
+/// Runs the given ticks.
+fn run(c: &Cells, ticks: &[i64]) -> Vec<Ticked> {
     let mut arena = vec![];
     let mut layout = Layout {
         spans: [(0, 0); MAX_CELLS],
