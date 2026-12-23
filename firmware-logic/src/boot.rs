@@ -67,7 +67,7 @@ impl Boot {
         self.button.held_ms(now_ms)
     }
 
-    /// Whether an app may start, or start a tick. Sample right before asking.
+    /// Whether an app may start a tick. Sample right before asking.
     ///
     /// Never while the button is down. A tick that computes for over a second without a contract
     /// takes no samples, and after such a gap `Button` begins a hold anew. If ticks went on, no

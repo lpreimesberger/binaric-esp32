@@ -221,7 +221,7 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
   check, that the chip answers (§5.1); otherwise the reset fails. There is no USB command for this.
 - The button is debounced for 30 ms. After a restart, or a gap of over a second between two
   samples, a hold starts again and a press needs a new release first.
-- While BOOT is down, and for 30 ms after, no app starts and no tick begins. An app that computes
+- While BOOT is down, and for 30 ms after, no tick begins and no failed app restarts. An app that computes
   for over a second per tick would otherwise break off every hold and prevent the factory reset. A
   press of under 2 seconds only pauses the app; the pause is neither a good tick nor a failed one.
 - **Lost keys**: the backup is a second owner key. With all keys lost, factory reset is the

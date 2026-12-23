@@ -417,6 +417,7 @@ impl Machine {
             let left = kernel_core::button::HOLD_MS.saturating_sub(held);
             if !matches!(self.screen, Screen::Countdown(_)) {
                 self.board.quiet(); // the app has to wait, and must not sound on
+                log!("BOOT: held for {held} ms, countdown starts");
             }
             self.show(Screen::Countdown(left.div_ceil(1000)));
             return Ok(false);
@@ -429,6 +430,9 @@ impl Machine {
             return Ok(false);
         }
         if matches!(self.screen, Screen::Claim(_) | Screen::Countdown(_)) {
+            if matches!(self.screen, Screen::Countdown(_)) {
+                log!("BOOT: let go, countdown ends");
+            }
             self.screen = Screen::App; // nobody's yet, so that whoever comes next draws
             return Err(Exit::Reload); // an app begins again from tick 0
         }
