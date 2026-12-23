@@ -63,6 +63,13 @@ Nothing is installed without a verified backup. To get the factory firmware back
 espflash write-bin 0x0 backups/fnk0104-factory.bin
 ```
 
+## The start screen
+
+After power-on the board shows whether it is claimed, the kernel's version and git hash, and its device
+id. The root at the top of the tree is empty until the board has an owner. The app starts after 2 seconds;
+without one, the screen stays. After a crash the app starts again without it. A `+` after the hash means
+that the kernel was built from changed files, and `no git` that it was built outside of the repository.
+
 ## Claim the board
 
 Make two keys, and keep the second one somewhere else as a backup. The `.bkey.json` files are

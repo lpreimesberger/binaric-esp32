@@ -35,8 +35,8 @@ const LED_SYNC_BYTES: usize = 5 * RING_CHUNK;
 const LED_PIXELS: usize = 1;
 const ES8311_ADDR: u8 = 0x18;
 const FT6336_ADDR: u8 = 0x38;
-pub const LCD_W: i64 = 240;
-pub const LCD_H: i64 = 320;
+const LCD_W: i64 = firmware_logic::splash::WIDTH;
+const LCD_H: i64 = firmware_logic::splash::HEIGHT;
 /// BGR panel, portrait, columns mirrored so that text reads left to right and matches the touch
 /// panel's coordinates.
 const LCD_MADCTL: u8 = 0x48;
@@ -372,8 +372,11 @@ impl Board {
         (self.tick.end(now_ms), self.tick.next())
     }
 
-    pub fn clear(&mut self, x: i64, y: i64, w: i64, h: i64) {
-        let _ = self.lcd.fill((x, y, w, h), 0, &mut || false);
+    pub fn fill(&mut self, x: i64, y: i64, w: i64, h: i64, rgb565: u16) {
+        let _ = self.lcd.fill((x, y, w, h), rgb565, &mut || false);
+    }
+    pub fn clear(&mut self) {
+        self.fill(0, 0, LCD_W, LCD_H, 0);
     }
     pub fn show_text(&mut self, x: i64, y: i64, text: &str, style: TextStyle) {
         let _ = self.lcd.text(x, y, text, style, &mut || false);

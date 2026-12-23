@@ -7,5 +7,6 @@
 pub mod boot;
 pub mod nor;
 pub mod port;
+pub mod splash;
 pub mod tick;
 pub mod watchdog;

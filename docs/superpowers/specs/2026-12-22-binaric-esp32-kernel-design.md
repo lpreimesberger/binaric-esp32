@@ -202,6 +202,10 @@ previous one survives, it is promoted as confirmed.
 
 A confirmed app that hits a VM error is restarted from tick 0 after one second.
 
+A start that no watchdog caused shows the start screen for 2 seconds between loading the app and its
+tick 0. Requests and BOOT are served meanwhile. After a watchdog reset there is no such delay, or a
+trial that hangs would take longer than `charm push` waits for it.
+
 ## 7. Charming and reset
 
 - **Claim** works only when unclaimed. The screen shows the fingerprint and "Press BOOT to

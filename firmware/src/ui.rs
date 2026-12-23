@@ -1,11 +1,15 @@
 //! The kernel's own screens. Everything is drawn at once, so it is complete when these return.
 
-use crate::board::{Board, LCD_H, LCD_W};
+use crate::board::Board;
 use binaric_embed::TextStyle;
 use core::fmt::Write;
+use firmware_logic::splash;
 use kernel_core::kernel::Ownership;
 use kernel_core::owners::format_fingerprint;
 use kernel_core::{Error, Result};
+
+/// Version and git hash.
+const BUILD: &str = concat!("v", env!("CARGO_PKG_VERSION"), "  ", env!("KERNEL_GIT"));
 
 const WHITE: u16 = 0xFFFF;
 const GREY: u16 = 0x8410;
@@ -17,6 +21,11 @@ const GREEN: u16 = 0x07E0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     App,
+    /// All is well. `claimed` or not.
+    Splash {
+        claimed: bool,
+    },
+    /// No app runs, and something is wrong.
     Idle {
         ownership: Ownership,
         ready: Result<()>,
@@ -71,11 +80,16 @@ pub fn show(b: &mut Board, on: &mut Screen, new: Screen, device_id: &[u8; 8]) {
     if new == Screen::App {
         return; // it draws its own on tick 0
     }
+    if let Screen::Splash { claimed } = new {
+        let [id @ .., _, _] = device_id;
+        splash::draw(claimed, BUILD, id, |x, y, w, h, c| b.fill(x, y, w, h, c));
+        return;
+    }
     if !counting {
-        b.clear(0, 0, LCD_W, LCD_H);
+        b.clear();
     }
     match new {
-        Screen::App => {}
+        Screen::App | Screen::Splash { .. } => {}
         Screen::Idle {
             ownership,
             ready,

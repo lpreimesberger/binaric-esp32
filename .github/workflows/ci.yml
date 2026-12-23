@@ -91,7 +91,12 @@ jobs:
           cargo clippy --release --locked -- -D warnings
       - name: Build the kernel
         working-directory: firmware
-        run: cargo build --release --locked
+        run: |
+          cargo build --release --locked
+          # The start screen must name this commit, without the `+` of a changed one.
+          grep -aoE "v[0-9][0-9a-z.-]*  $(git rev-parse --short=7 HEAD)\+?" \
+            target/xtensa-esp32s3-none-elf/release/kernel | tee "$RUNNER_TEMP/build"
+          [ -s "$RUNNER_TEMP/build" ] && ! grep -qF + "$RUNNER_TEMP/build"
       - name: Look for misaligned stack frames in the kernel
         run: python3 -B tools/stack.py firmware/target/xtensa-esp32s3-none-elf/release/kernel --realigned
       - name: Crypto, push and restart on an emulated ESP32-S3
