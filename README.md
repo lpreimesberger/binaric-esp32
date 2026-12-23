@@ -133,7 +133,8 @@ FNK0104, 2026-12-22 and 23, over USB:
 
 | What | Result |
 |---|---|
-| Kernel image | 305,648 bytes, 9.7 % of its partition |
+| Kernel image (v0.2.0) | 307,952 bytes, 9.8 % of its partition |
+| Start screen before the app | 2.0 s, starting 0.8 s after the kernel does |
 | `charm status` | mostly under 20 ms; up to 1.5 s while `slow` runs |
 | Push of `counter`, trial included | 1.8 s unsigned, 2.0 s signed (all cells already there) |
 | Update from `counter` to `counter-v2`, signed | 3 of 6 cells, 823 of 1,758 bytes, 2.3 s |
