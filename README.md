@@ -1,1 +1,162 @@
 # binaric-esp32
+
+A small Binaric kernel for the ESP32-S3. It turns a "dumb" board into one that runs
+[Binaric](https://github.com/lpreimesberger/Binaric) apps and takes orders only from its owners.
+
+A board is either
+
+- **unclaimed**: it runs any app, or
+- **charmed** (claimed): it stores 1 to 4 owner public keys, and runs only apps that one of those
+  keys signed (ML-DSA-87).
+
+The kernel stays put and the apps change. An app is a set of cells named by their hashes, and an
+update sends only the cells that the board does not have yet. A new app starts on trial: if it
+fails or hangs, the board goes back to the one before.
+
+Supported board: Freenove FNK0104 (ESP32-S3, 16 MB flash, 240x320 screen). Updates go over USB.
+Version 1 has no Wi-Fi.
+
+## What it protects against, and what it does not
+
+**It resists someone who can only reach the update protocol and has no owner key**, for example
+through a program that passes updates on to the board. Unsigned apps, apps signed by others and replays
+of old signed installs are refused before anything is written.
+
+**It does not resist someone who holds the board, or who controls the computer it is plugged into.** Over
+the USB cable, that computer can put the chip into its download mode without a button press, then install
+another kernel or erase the owners. It can also keep restarting the board, so that no factory reset
+finishes. So connect the board only to computers you trust, and if you doubt one, do a factory reset on
+a plain charger. That does not remove a kernel that someone has replaced: install it again for that.
+
+So this is owner-controlled updating, not yet a hardware root of trust. That needs Secure Boot and flash
+encryption, which burn the chip's eFuses for good. Version 1 burns none.
+
+Also good to know:
+
+- A signed app is meant for a *type* of board, not for one board. Someone with a copy of a signed
+  install can put it on another of your boards that has not accepted anything newer.
+- The code of an app is not secret.
+- Whoever holds an owner key can replace all the owners.
+
+## Build
+
+You need Rust, the `esp` toolchain ([espup](https://github.com/esp-rs/espup)), espflash 4.7, and the
+`binaric` command to build apps.
+
+```bash
+cargo build --release -p charm                       # the PC tool: target/release/charm
+source ~/export-esp.sh
+(cd firmware && cargo build --release)               # the kernel
+```
+
+## Install the kernel
+
+```bash
+tools/install.sh --backup        # once: saves the factory firmware to backups/
+tools/install.sh                 # first installation; erases owners and app
+tools/install.sh --kernel-only   # later kernels; keeps owners and app
+```
+
+Nothing is installed without a verified backup. To get the factory firmware back:
+
+```bash
+espflash write-bin 0x0 backups/fnk0104-factory.bin
+```
+
+## Claim the board
+
+Make two keys, and keep the second one somewhere else as a backup. The `.bkey.json` files are
+secret: never commit them.
+
+```bash
+binaric bundle keygen -o ~/keys/owner                # owner.bkey.json and owner.bpub.json
+binaric bundle keygen -o ~/keys/backup
+target/release/charm claim --owner ~/keys/owner.bpub.json --owner ~/keys/backup.bpub.json
+```
+
+The PC and the board's screen show a fingerprint. If they are the same, press BOOT briefly within 30
+seconds. If they are not, do not press it. Claiming removes the app that was running.
+
+Note the device id that `charm` prints. You need it to change the owners later.
+
+## Push an app
+
+```bash
+D=$(mktemp -d)
+binaric project import-dir examples/counter --store "$D/.binaric"
+binaric store export counter -o "$D/counter.bnr" --store "$D/.binaric"
+target/release/charm push "$D/counter.bnr" --key ~/keys/owner.bkey.json
+target/release/charm status
+```
+
+An unclaimed board needs no `--key`. Then import `examples/counter-v2` instead into a new directory. Its
+root is called `counter` too, so the export stays the same. Pushing it sends only 3 of the 6 cells. The other examples misbehave on purpose: `trap` fails, `hang` never returns, `late-hang`
+hangs after it was accepted, and `slow` computes for 1.5 seconds in every tick.
+
+The app's root is called once per tick. Its interface is in section 8 of the
+[design](docs/superpowers/specs/2026-12-22-binaric-esp32-kernel-design.md).
+
+## Change the owners
+
+```bash
+target/release/charm owners --device 0123456789ab --key ~/keys/backup.bkey.json \
+    --owner ~/keys/backup.bpub.json --owner ~/keys/new.bpub.json
+```
+
+This replaces the whole set. If none of the new owners signed the running app, it is removed.
+
+## When something goes wrong
+
+- **All keys lost, or you want to start again:** hold BOOT for 10 seconds, until the countdown on the
+  screen ends and "Erasing..." is over. This removes the owners and the app. There is no USB command for
+  it. If the kernel cannot start its screen or fails its self-test, BOOT does nothing: install the
+  kernel again.
+- **An accepted app fails:** it starts again after a second, as often as it takes. If it *hangs* the board
+  three times without 10 healthy minutes in between, the board stops running it, and waits for a new app,
+  a factory reset or a power cycle.
+- **The power failed during an update:** the old or the new app runs. Push again.
+- **`corrupt`:** the board cannot read its state and runs nothing. If the last error is `Flash`, restart it
+  first. Otherwise, factory reset.
+- **The screen is dark after plugging in with BOOT held:** the chip is in its download mode. Plug it in
+  again without touching BOOT.
+
+## Measured on the board
+
+FNK0104, 2026-12-22 and 23, over USB:
+
+| What | Result |
+|---|---|
+| Kernel image | 305,648 bytes, 9.7 % of its partition |
+| `charm status` | mostly under 20 ms; up to 1.5 s while `slow` runs |
+| Push of `counter`, trial included | 1.8 s unsigned, 2.0 s signed (all cells already there) |
+| Update from `counter` to `counter-v2`, signed | 3 of 6 cells, 823 of 1,758 bytes, 2.3 s |
+| Stranger's signature, no signature, replay | refused; the app keeps running |
+| App that fails in its first tick | rolled back, 1.8 s for the whole push |
+| App that hangs on trial | rolled back after three watchdog resets, 12 s |
+| App that hangs after it was accepted | stopped after three resets, 16 s; USB and BOOT work |
+| Power cut during a signed push, 3 times | the old app ran each time, and the board stayed claimed |
+| Owner change | 1.2 s |
+| Factory reset, from the prompt to press BOOT | 12.5 s; 14.0 s while `slow` runs. The erase takes about 1.7 s of it, also on an empty board |
+| BOOT held through a watchdog reset | the kernel starts, not the download mode |
+| Stack never used, at the worst moment | 101,468 of 192,692 bytes |
+| 10 minutes of `counter` with a `STATUS` every 5 seconds | 120 of 120 answered, the slowest in 33 ms; no resets |
+
+Not tested on the board yet with this kernel: touch input, sound and the LED. The example apps only use
+the screen.
+
+## Development
+
+```bash
+cargo test                 # formats, ownership, updates, power cuts on simulated flash, charm
+tools/emulator/run.sh      # crypto and a push on an emulated ESP32-S3
+```
+
+| Directory | What |
+|---|---|
+| `kernel-core` | formats, ownership, cell store and updates, without hardware |
+| `firmware-logic` | the parts of the firmware that can be tested on a PC |
+| `firmware` | the kernel for the board |
+| `mldsa87-verify` | signature checks that need little memory |
+| `charm` | the PC tool |
+
+Licensed under MIT or Apache-2.0. See `THIRD-PARTY-NOTICES` for the code from others.

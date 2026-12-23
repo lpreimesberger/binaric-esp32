@@ -1,6 +1,6 @@
 //! The board's devices, and the four contracts that apps may use. The drivers come from
 //! Binaric's `firmware/esp32s3` at the revision in Cargo.toml, where they ran on this board with
-//! esp-hal 1.2. This port to esp-hal 1.3 has not run on it yet.
+//! esp-hal 1.2. This port to esp-hal 1.3 runs on it; touch input, sound and LED are not tested yet.
 //!
 //! Freenove FNK0104: ILI9341 240x320 on SPI2 (SCK 12, MOSI 11, MISO 13, CS 10, DC 46, backlight
 //! 45); FT6336G touch at I2C 0x38 (reset 18) and ES8311 codec at 0x18 (SDA 16, SCL 15); I2S MCLK

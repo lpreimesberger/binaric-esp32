@@ -16,9 +16,11 @@ Updates send only the cells the device does not already hold.
 
 ### Threat model
 
-v1 resists **remote or logical attackers**: anyone who can send bytes to the update channel but
-lacks an owner key. It does **not** resist someone holding the board: they can reflash the
-kernel over USB, or edit the state partition. So v1 is owner-controlled updates, not a hardware
+v1 resists **remote or logical attackers**: anyone who can only send update protocol frames and
+lacks an owner key. It does **not** resist someone holding the board, or controlling the computer at
+the other end of the USB cable: with DTR and RTS that computer can put the chip into download mode
+without a button press, then reflash the kernel or edit the state partition. By resetting the chip again
+and again it can also break off every factory reset; do that on a plain charger. So v1 is owner-controlled updates, not a hardware
 root of trust. Secure Boot, flash encryption and eFuse counters are a later "seal" step. v1
 burns no eFuses.
 
@@ -111,7 +113,8 @@ shown as `xxxx-xxxx-xxxx-xxxx` hex on both the PC and the screen.
 The device keeps `seq_floor`. A signed manifest or owner change needs `seq > seq_floor`, and
 raises the floor when accepted. `charm` uses `max(unix seconds, floor + 1)`, so any PC with an
 owner key can push. A claim sets the floor to its `min_seq` (the PC's current time), so
-manifests signed before a factory reset cannot be replayed after it. Rolling back to the
+manifests signed before a factory reset cannot be replayed after it, unless their number was ahead
+of the clock (by up to a day without a flag, if the device asked for it). Rolling back to the
 previous app never lowers the floor. `charm` refuses to sign a number more than one day ahead of
 the PC's clock unless told to with `--allow-future-seq`, because the floor is only the device's
 word: a hostile one could collect a signature that locks the owner's other boards out. An unclaimed device ignores sequence numbers.
@@ -211,13 +214,14 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
   are refused for 3 seconds (`TooSoon`). So a press that was meant for one prompt, or that comes
   slightly late, cannot accept another.
 - **Factory reset**: hold BOOT for 10 seconds while the kernel runs, with an on-screen
-  countdown. It works in every state, also while a claim waits, and neither the hold nor
+  countdown. It works in every state in which the kernel runs, also while a claim waits (but not after a
+  failed self-test or without a display, where the kernel halts), and neither the hold nor
   letting go early accepts the claim. An app starts again from tick 0 after a claim prompt or a
   countdown, because it has to draw its screen again. It erases all cell slots first, then writes an unclaimed
   snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
   app; hold again to finish. The watchdog is fed after every erased sector. Sectors that
-  are already blank are skipped without that: reading all 2 MiB takes an estimated 0.5 s, not yet
-  measured, of the watchdog's 10 s. Then it checks that all of them are blank and, before and after that
+  are already blank are skipped without that: a reset of a blank board was measured at about 1.6 s
+  in all, of the watchdog's 10 s. Then it checks that all of them are blank and, before and after that
   check, that the chip answers (§5.1); otherwise the reset fails. There is no USB command for this.
 - The button is debounced for 30 ms. After a restart, or a gap of over a second between two
   samples, a hold starts again and a press needs a new release first.
@@ -337,7 +341,7 @@ of them exist for a moment. An ML-DSA-87 check needs 15 KB, and a tick 11 KB plu
 on top of the running app's images. The build must leave at least 128 KiB for the stack. The cell
 buffer goes in the S3's reclaimed bootloader RAM (65,552 bytes, so 16 to spare): in main RAM it would leave the
 stack less than that. As built, 188 KiB are left for it, and the deepest known chain takes 90 KiB
-plus an estimated 14 KiB for recursion over types. The kernel enables no interrupts. The real peak is measured on the board. No PSRAM is used.
+plus an estimated 14 KiB for recursion over types. The kernel enables no interrupts. The peak measured on the board is 89 KiB. No PSRAM is used.
 
 ## 13. Done means
 
