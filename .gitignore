@@ -1,3 +1,4 @@
 target/
 backups/
 *.bkey.json
+dist/

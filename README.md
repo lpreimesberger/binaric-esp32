@@ -151,6 +151,10 @@ cargo test                 # formats, ownership, updates, power cuts on simulate
 tools/emulator/run.sh      # crypto and a push on an emulated ESP32-S3
 ```
 
+CI runs all of this for every pull request. A push to `main` also publishes a release with the kernel, `charm`
+for Linux and the install script, tagged with the version in `firmware/Cargo.toml` and `charm/Cargo.toml`.
+To release again, raise both versions; otherwise nothing is published.
+
 | Directory | What |
 |---|---|
 | `kernel-core` | formats, ownership, cell store and updates, without hardware |
