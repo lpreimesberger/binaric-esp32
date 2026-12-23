@@ -49,29 +49,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the ESP32-S3 toolchain
-        uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
-        with:
-          version: 1.100.0.0
-          buildtargets: esp32s3
-      - name: Install espflash and Espressif's QEMU
+      - name: Install the ESP32-S3 toolchain, espflash and Espressif's QEMU
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libsdl2-2.0-0 libslirp0 libpixman-1-0
           get() { # file, its SHA-256, URL
-            curl -fsSL --retry 3 -o "$1" "$3"
+            curl -fsSL --retry 5 --retry-all-errors -o "$1" "$3"
             echo "$2  $1" | sha256sum -c -
           }
           cd "$RUNNER_TEMP"
+          get espup.zip e7ebeaa9085a9a4c0d4eedb6cd4d6e030d9a17c64c3534004f7b444dc5212a5e \
+            https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu.zip
           get espflash.zip 8ab3bafeb212ccb1d7a9c422936b9bc86f8b00fe2731053ed8ab875c8d2f0c4d \
             https://github.com/esp-rs/espflash/releases/download/v4.7.0/espflash-x86_64-unknown-linux-gnu.zip
           get qemu.tar.xz 0eecb2a34a5586c0e59110f77b9343b7b336e82fdb0e1a30e1dc1bab8a547e35 \
             https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
           mkdir tools
+          unzip -q espup.zip -d tools
           unzip -q espflash.zip -d tools
           tar -xf qemu.tar.xz -C tools
-          echo "$RUNNER_TEMP/tools" >>"$GITHUB_PATH"
-          echo "$RUNNER_TEMP/tools/qemu/bin" >>"$GITHUB_PATH"
+          chmod +x tools/espup tools/espflash
+          # Exact versions, and no question to GitHub's API about them: it may answer "rate limit
+          # exceeded", which is what stopped esp-rs/xtensa-toolchain here.
+          for try in 1 2 3; do
+            tools/espup install --targets esp32s3 --toolchain-version 1.100.0.0 --skip-version-parse \
+              --crosstool-toolchain-version 16.1.0_20260609 --export-file "$HOME/export-esp.sh" && break
+            [ "$try" -lt 3 ] || exit 1
+            sleep $((try * 20))
+          done
+          . "$HOME/export-esp.sh"
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >>"$GITHUB_ENV"
+          {
+            dirname "$(command -v xtensa-esp32s3-elf-gcc)"
+            echo "$RUNNER_TEMP/tools"
+            echo "$RUNNER_TEMP/tools/qemu/bin"
+          } >>"$GITHUB_PATH"
       - name: Format and lint
         working-directory: firmware
         run: |
