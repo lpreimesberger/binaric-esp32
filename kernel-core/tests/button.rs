@@ -186,3 +186,22 @@ fn a_release_seen_only_once_still_ends_a_hold() {
     assert_eq!(r.down(9500), []);
     assert_eq!(r.down(1000), [Held10s]);
 }
+
+/// After a gap the button must be seen released before a press counts, which takes 30 ms. A hold
+/// that begins in that time is still a hold, but its end never answers a prompt.
+#[test]
+fn a_hold_right_after_a_gap_counts() {
+    for up in [10, 20, 30, 40] {
+        let mut r = Rig::new();
+        r.now += 1_500;
+        assert_eq!(r.up(up), []);
+        assert_eq!(r.down(9_900), [], "{up}");
+        assert_eq!(r.down(200), [Held10s], "{up}");
+        // Once, even if the contacts chatter.
+        assert_eq!((r.up(10), r.down(15_000)), (vec![], vec![]), "{up}");
+    }
+    let mut r = Rig::new();
+    r.prompt = Some(0);
+    r.now += 1_500;
+    assert_eq!((r.up(10), r.down(300), r.up(300)), (vec![], vec![], vec![]));
+}

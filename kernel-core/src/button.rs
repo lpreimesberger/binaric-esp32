@@ -32,6 +32,8 @@ pub struct Button {
     began: Option<u64>,
     /// Since when the button is known to be held, until it fires.
     hold: Option<u64>,
+    /// It was up at the first sample after a gap, and has not been up for long enough since.
+    unsure: bool,
 }
 
 impl Default for Button {
@@ -49,6 +51,7 @@ impl Button {
             down: true,
             began: None,
             hold: None,
+            unsure: false,
         }
     }
 
@@ -65,12 +68,18 @@ impl Button {
             self.down = true; // so a release must be seen before anything counts as a press
             self.began = None;
             self.hold = down.then_some(now_ms);
+            self.unsure = !down;
             return None;
         }
         if down != self.raw {
             if down && self.down && now_ms - self.raw_since >= DEBOUNCE_MS {
                 // It was up for long enough, although nobody looked again in time.
                 self.release();
+            }
+            if down && self.unsure {
+                // A hold begins here, but `began` stays None: this can never be a yes.
+                self.hold = Some(now_ms);
+                self.unsure = false;
             }
             (self.raw, self.raw_since) = (down, now_ms);
         }
@@ -107,5 +116,6 @@ impl Button {
         self.down = false;
         self.began = None;
         self.hold = None;
+        self.unsure = false;
     }
 }
