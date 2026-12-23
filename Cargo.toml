@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["kernel-core", "charm", "firmware-logic", "mldsa87-verify"]
+exclude = ["firmware"]
+
+[profile.test]
+opt-level = 2

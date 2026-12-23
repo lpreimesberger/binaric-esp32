@@ -1,0 +1,7 @@
+; Fails on tick 0: the loop never ends, so the VM runs out of fuel. The kernel must roll back.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  (%n
+    (theta ((%i i64 0))
+      (%j (prim add %i 1))
+      (results true %j)))
+  (results %d true %n))

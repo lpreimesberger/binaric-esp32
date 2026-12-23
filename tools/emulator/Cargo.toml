@@ -1,0 +1,27 @@
+[package]
+name = "emulator-test"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Not part of the main workspace: it needs the Xtensa compiler.
+[workspace]
+
+[dependencies]
+binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32s3"] }
+esp-hal = { version = "1.3", features = ["esp32s3", "unstable"] }
+esp-println = { version = "0.19", default-features = false, features = ["esp32s3", "uart", "critical-section"] }
+kernel-core = { path = "../../kernel-core" }
+mldsa87-verify = { path = "../../mldsa87-verify" }
+
+[build-dependencies]
+binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
+kernel-core = { path = "../../kernel-core" }
+
+# As in the firmware: a compiler bug can depend on these.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"

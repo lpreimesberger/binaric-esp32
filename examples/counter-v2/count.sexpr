@@ -1,0 +1,5 @@
+; Draws the tick number.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  (%s (call @pad %t))
+  ((%d1 %ok %e) (periph draw_text 0 %d 48 130 %s 4 65535 0))
+  (results %d1 %ok %e))

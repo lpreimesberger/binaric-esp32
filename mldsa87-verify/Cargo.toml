@@ -1,0 +1,14 @@
+[package]
+name = "mldsa87-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ML-DSA-87 (FIPS 204) verification in about 15 KB of stack: mldsa-native, reduced-RAM build"
+links = "mldsa87_verify"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-87"] }
+sha2 = "0.10"

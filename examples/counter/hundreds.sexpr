@@ -1,0 +1,12 @@
+; Draws how many hundred ticks have passed, once per hundred.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  ((%ok0 %q) (prim div_u %t 100))
+  ((%ok1 %r) (prim rem_u %t 100))
+  (%s (call @pad %q))
+  ((%d1 %ok %e)
+    (if (prim eq %r 0)
+      (then
+        ((%a %b %c) (periph draw_text 0 %d 24 200 (prim str_concat "hundreds " %s) 2 33808 0))
+        (results %a %b %c))
+      (else (results %d true 0))))
+  (results %d1 %ok %e))

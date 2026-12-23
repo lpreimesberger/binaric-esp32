@@ -1,0 +1,159 @@
+# Checks every pull request and every push to main, and builds the release files in both cases.
+# A push to main then publishes them as release vX.Y.Z, the version in firmware/Cargo.toml and
+# charm/Cargo.toml. If that release exists already, nothing is published: raise both versions.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pc:
+    name: PC tests and charm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p charm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: charm
+          path: target/release/charm
+          if-no-files-found: error
+
+  kernel:
+    name: Kernel and emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ESP32-S3 toolchain
+        uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
+        with:
+          version: 1.100.0.0
+          buildtargets: esp32s3
+      - name: Install espflash and Espressif's QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libsdl2-2.0-0 libslirp0 libpixman-1-0
+          get() { # file, its SHA-256, URL
+            curl -fsSL --retry 3 -o "$1" "$3"
+            echo "$2  $1" | sha256sum -c -
+          }
+          cd "$RUNNER_TEMP"
+          get espflash.zip 8ab3bafeb212ccb1d7a9c422936b9bc86f8b00fe2731053ed8ab875c8d2f0c4d \
+            https://github.com/esp-rs/espflash/releases/download/v4.7.0/espflash-x86_64-unknown-linux-gnu.zip
+          get qemu.tar.xz 0eecb2a34a5586c0e59110f77b9343b7b336e82fdb0e1a30e1dc1bab8a547e35 \
+            https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          mkdir tools
+          unzip -q espflash.zip -d tools
+          tar -xf qemu.tar.xz -C tools
+          echo "$RUNNER_TEMP/tools" >>"$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/qemu/bin" >>"$GITHUB_PATH"
+      - name: Format and lint
+        working-directory: firmware
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+      - name: Build the kernel
+        working-directory: firmware
+        run: cargo build --release --locked
+      - name: Look for misaligned stack frames in the kernel
+        run: python3 -B tools/stack.py firmware/target/xtensa-esp32s3-none-elf/release/kernel --realigned
+      - name: Crypto, push and restart on an emulated ESP32-S3
+        run: tools/emulator/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel
+          path: firmware/target/xtensa-esp32s3-none-elf/release/kernel
+          if-no-files-found: error
+
+  package:
+    name: Release files
+    needs: [pc, kernel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: charm
+          path: target/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel
+          path: firmware/target/xtensa-esp32s3-none-elf/release
+      - name: Pack
+        id: pack
+        run: |
+          chmod +x target/release/charm # artifacts lose it
+          version=$(tools/package.sh)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: Try the packed files
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          mkdir "$RUNNER_TEMP/try"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/try" --strip-components=1
+          cd "$RUNNER_TEMP/try"
+          target/release/charm --version
+          # It must refuse to install without a backup, and get no further than that.
+          if out=$(tools/install.sh 2>&1); then exit 1; fi
+          echo "$out"
+          grep -q "no backup at" <<<"$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the only job that may: it creates the tag and the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.package.outputs.version }}
+        run: |
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -qxF "refs/tags/$TAG" <<<"$tags"; then
+            echo "::notice::$TAG exists already. For a new release, raise the version in firmware/Cargo.toml and charm/Cargo.toml."
+            exit 0
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes dist/*

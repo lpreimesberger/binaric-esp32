@@ -1,0 +1,9 @@
+; A number as at least six digits. Shared by `count` and `hundreds`.
+(program [] ((%n i64)) -> (str)
+  (%s (prim i64_to_str %n))
+  (%z (select (prim lt %n 10) "00000"
+        (select (prim lt %n 100) "0000"
+          (select (prim lt %n 1000) "000"
+            (select (prim lt %n 10000) "00"
+              (select (prim lt %n 100000) "0" ""))))))
+  (results (prim str_concat %z %s)))
