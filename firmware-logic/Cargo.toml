@@ -6,4 +6,5 @@ license = "MIT OR Apache-2.0"
 description = "The parts of the firmware that need no hardware, so that they can be tested on the PC"
 
 [dependencies]
+binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
 kernel-core = { path = "../kernel-core" }

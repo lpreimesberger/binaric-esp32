@@ -39,7 +39,7 @@ source = "git+https://github.com/lpreimesberger/Binaric.git?rev=f4acac54ad641598
 
 [[package]]
 name = "binaric-kernel-fnk0104"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "binaric-embed",
  "critical-section",
@@ -808,6 +808,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 name = "firmware-logic"
 version = "0.1.0"
 dependencies = [
+ "binaric-embed",
  "kernel-core",
 ]
 

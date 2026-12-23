@@ -3,6 +3,46 @@ fn main() {
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+    println!("cargo:rustc-env=KERNEL_GIT={}", git_hash());
+}
+
+/// What the kernel is built from: the commit, and `+` if these files are not as in it.
+fn git_hash() -> String {
+    const SOURCES: [&str; 10] = [
+        "src",
+        "build.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo",
+        "../firmware-logic",
+        "../kernel-core",
+        "../mldsa87-verify",
+        "../Cargo.toml",
+    ];
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        out.status.success().then(|| text.trim().to_string())
+    };
+    for path in SOURCES {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    // Not the hash of some other repository that a release was unpacked in.
+    let ours = git(&["ls-files", "--error-unmatch", "build.rs"]).is_some();
+    let Some(hash) = git(&["rev-parse", "--short=7", "HEAD"]).filter(|_| ours) else {
+        return "no git".into();
+    };
+    // A commit or a checkout changes these.
+    for file in ["HEAD", "logs/HEAD", "index"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", file]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let mut status = vec!["status", "--porcelain", "--"];
+    status.extend(SOURCES);
+    let clean = git(&status).is_some_and(|s| s.is_empty());
+    format!("{hash}{}", if clean { "" } else { "+" })
 }
 
 #[cfg(unix)]

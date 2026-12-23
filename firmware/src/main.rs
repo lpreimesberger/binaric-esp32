@@ -29,7 +29,7 @@ use flash::Flash;
 use kernel_core::Error;
 use kernel_core::app::{ARENA, App, Layout};
 use kernel_core::button::Press;
-use kernel_core::kernel::{Config, Kernel};
+use kernel_core::kernel::{Config, Kernel, Ownership};
 use kernel_core::proto::{
     Action, COMMIT, END, MAX_FRAME, MAX_PAYLOAD, REPLY, Session, result_code,
 };
@@ -41,6 +41,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const BOARD_ID: [u8; 8] = *b"fnk0104\0";
 /// Before a failed app starts again.
 const RESTART_MS: u64 = 1_000;
+/// How long the start screen is shown before the app starts.
+const SPLASH_MS: u64 = 2_000;
 
 /// The cells of the running app. In the memory of the finished bootloader, which leaves more of
 /// the main RAM for the stack.
@@ -99,8 +101,9 @@ fn main() -> ! {
     let reason = reset_reason(Cpu::ProCpu).map_or(POWER_ON, |r| r as u32);
     usb::start(p.USB_DEVICE, p.GPIO20, p.GPIO19);
     log!(
-        "binaric kernel {}, reset reason {reason:#x}",
-        env!("CARGO_PKG_VERSION")
+        "binaric kernel {} ({}), reset reason {reason:#x}",
+        env!("CARGO_PKG_VERSION"),
+        env!("KERNEL_GIT")
     );
     let board = Board::new(Wires {
         spi2: p.SPI2,
@@ -248,6 +251,8 @@ impl Machine {
         // What a commit has loaded already, and how long a failed app has to wait.
         let mut loaded: Option<Layout> = None;
         let mut wait: Option<u64> = None;
+        // Not after a crash: the app comes back at once, and `charm` waits only 15 s for a trial.
+        let mut splash = (!abnormal).then(|| sys::now_ms() + SPLASH_MS);
         loop {
             let layout = match wait {
                 Some(_) => None,
@@ -257,9 +262,15 @@ impl Machine {
                     l
                 }),
             };
-            let exit = match &layout {
-                Some(l) => self.run_app(cells, l),
-                None => self.idle(wait.take()),
+            // The app is loaded already, so that `STATUS` tells the truth meanwhile.
+            let early = match (&layout, splash.take()) {
+                (Some(_), Some(until)) => self.splash(until),
+                _ => None,
+            };
+            let exit = match (early, &layout) {
+                (Some(exit), _) => exit,
+                (None, Some(l)) => self.run_app(cells, l),
+                (None, None) => self.idle(wait.take()),
             };
             self.board.quiet();
             match exit {
@@ -325,7 +336,7 @@ impl Machine {
         };
         log!("app: started, {:?}", self.kernel.app_state());
         self.show(Screen::App);
-        self.board.clear(0, 0, board::LCD_W, board::LCD_H);
+        self.board.clear();
         let (mut tick, mut state, mut good, mut next) = (0i64, 0i64, 0u32, 0u64);
         let mut last_err = None;
         loop {
@@ -375,6 +386,23 @@ impl Machine {
         }
     }
 
+    /// Before the first app. None: the time is up.
+    fn splash(&mut self, until: u64) -> Option<Exit> {
+        loop {
+            match self.pass() {
+                Err(exit) => return Some(exit),
+                Ok(false) => {}
+                Ok(true) if sys::now_ms() >= until && sys::may_run() => return None,
+                Ok(true) => self.show_splash(),
+            }
+        }
+    }
+
+    fn show_splash(&mut self) {
+        let claimed = self.kernel.ownership() == Ownership::Claimed;
+        self.show(Screen::Splash { claimed });
+    }
+
     /// No app runs. `until`: only for so long, because a failed app starts again.
     fn idle(&mut self, until: Option<u64>) -> Exit {
         loop {
@@ -385,12 +413,17 @@ impl Machine {
                     if until.is_some_and(|t| sys::now_ms() >= t) && sys::may_run() {
                         return Exit::Reload;
                     }
-                    self.show(Screen::Idle {
-                        ownership: self.kernel.ownership(),
-                        ready: self.kernel.ready(),
-                        last_error: self.kernel.last_error(),
-                        restarting: until.is_some(),
-                    });
+                    let (ready, last_error) = (self.kernel.ready(), self.kernel.last_error());
+                    if ready.is_ok() && last_error.is_none() && until.is_none() {
+                        self.show_splash();
+                    } else {
+                        self.show(Screen::Idle {
+                            ownership: self.kernel.ownership(),
+                            ready,
+                            last_error,
+                            restarting: until.is_some(),
+                        });
+                    }
                 }
             }
         }
