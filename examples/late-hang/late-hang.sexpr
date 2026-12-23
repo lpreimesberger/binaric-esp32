@@ -1,0 +1,17 @@
+; Counts to 200, long enough to be confirmed, and then computes past the watchdog on every tick.
+; Tests the crash counter: three resets, then the kernel stays idle.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  ((%d1 %ok1 %e1)
+    (if (prim eq %t 0)
+      (then
+        ((%a %b %c) (periph fill_rect 0 %d 0 0 240 320 0))
+        (results %a %b %c))
+      (else (results %d true 0))))
+  ((%d2 %ok2 %e2) (periph draw_text 0 %d1 24 130 (prim str_concat "LATE " (prim i64_to_str %t)) 4 64512 0))
+  (%x
+    (if (prim lt %t 200)
+      (then (results 0))
+      (else
+        (%y (call @burn 90000))
+        (results %y))))
+  (results %d2 (prim and %ok1 (prim or %ok2 (prim eq %x 1))) (select %ok1 %e2 %e1)))

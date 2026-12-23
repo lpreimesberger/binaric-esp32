@@ -111,3 +111,12 @@ fn slow_and_hang_are_good_ticks_to_the_vm() {
         assert_eq!(r[1], (Ok((true, 0, 0)), vec![]));
     }
 }
+
+#[test]
+fn late_hang_behaves_until_tick_200() {
+    let app = app!("late-hang": "burn", "late-hang");
+    for (r, drawn) in run(&app, &[0, 199, 200]) {
+        assert_eq!(r, Ok((true, 0, 0)));
+        assert!(drawn.last().unwrap().starts_with("LATE "));
+    }
+}
