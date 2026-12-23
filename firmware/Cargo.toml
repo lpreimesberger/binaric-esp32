@@ -1,0 +1,37 @@
+[package]
+name = "binaric-kernel-fnk0104"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Not part of the main workspace: it needs the Xtensa compiler.
+[workspace]
+
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+
+[dependencies]
+binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
+critical-section = "1.2"
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32s3"] }
+esp-hal = { version = "1.3", features = ["esp32s3", "unstable"] }
+esp-storage = { version = "0.11", features = ["esp32s3"] }
+firmware-logic = { path = "../firmware-logic" }
+kernel-core = { path = "../kernel-core" }
+static_cell = "2"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"
+
+[lints.rust]
+# esp-hal's linker script puts code and data of the internal RAM in one segment.
+linker_messages = "allow"

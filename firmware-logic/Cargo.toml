@@ -1,0 +1,9 @@
+[package]
+name = "firmware-logic"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The parts of the firmware that need no hardware, so that they can be tested on the PC"
+
+[dependencies]
+kernel-core = { path = "../kernel-core" }

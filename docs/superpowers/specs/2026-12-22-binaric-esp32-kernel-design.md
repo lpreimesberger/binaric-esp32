@@ -212,7 +212,8 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
   slightly late, cannot accept another.
 - **Factory reset**: hold BOOT for 10 seconds while the kernel runs, with an on-screen
   countdown. It works in every state, also while a claim waits, and neither the hold nor
-  letting go early accepts the claim. It erases all cell slots first, then writes an unclaimed
+  letting go early accepts the claim. An app starts again from tick 0 after a claim prompt or a
+  countdown, because it has to draw its screen again. It erases all cell slots first, then writes an unclaimed
   snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
   app; hold again to finish. The erase feeds the watchdog after every sector and skips sectors
   that are already blank. Then it checks that all of them are blank and, before and after that
@@ -309,7 +310,9 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 
 ## 12. Failure handling
 
-- The hardware watchdog (10 s) resets a hung kernel; the trial counter then applies. For an
+- The hardware watchdog resets a hung kernel; the trial counter then applies. It waits 10 s, but
+  only 2.6 s during a tick: an app that only computes never reaches a contract, where the 2-second
+  limit is checked. A tick that the limit ends leaves time for the slowest driver call. For an
   app that was already confirmed, RTC memory counts resets caused by a watchdog or panic (a panic
   halts until the watchdog fires). Trial apps are not counted, and have a count of zero. Only
   power-on, a new app, a claim, a factory reset, a rollback or 10 minutes of continuous healthy
@@ -319,8 +322,8 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 - Flash errors are reported and leave the previous state bank intact.
 - A missing codec, LED or touch controller is logged; that contract returns `EIO`.
 - `tools/install.sh` does the first install: it saves flash from 0 to 0x820000 (everything the
-  layout touches), writes the partition table and kernel, and erases `otadata`, `bnr_state` and
-  `bnr_cells`. `tools/install.sh --kernel-only` updates the kernel and preserves the state.
+  layout touches) with `--backup`, and refuses to write without that. It writes the partition table
+  and kernel, and erases `otadata`, `bnr_state` and `bnr_cells`. `tools/install.sh --kernel-only` updates the kernel and preserves the state.
 
 RAM: one 64 KiB cell buffer, one 32 KiB upload buffer, one 32 KiB state-bank buffer, about 30 KiB
 of state and pending manifest, and 32 KiB of audio ring. The parsed images (34 KB) are on the
@@ -328,7 +331,8 @@ stack. The deepest use of the stack is checking a new app's images, about 88 KB,
 of them exist for a moment. An ML-DSA-87 check needs 15 KB, and a tick 11 KB plus the drivers, both
 on top of the running app's images. The build must leave at least 128 KiB for the stack. The cell
 buffer goes in the S3's reclaimed bootloader RAM (about 72 KiB): in main RAM it would leave the
-stack less than that. The real peak is measured on the board. No PSRAM is used.
+stack less than that. As built, 188 KiB are left for it, and the deepest known chain takes 90 KiB
+plus an estimated 14 KiB for recursion over types. The kernel enables no interrupts. The real peak is measured on the board. No PSRAM is used.
 
 ## 13. Done means
 

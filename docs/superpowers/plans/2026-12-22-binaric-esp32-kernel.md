@@ -6,7 +6,7 @@
 
 **Architecture:** `kernel-core` holds every security decision as hardware-free `no_std` code, tested on the PC against simulated flash with power cuts. `firmware` adapts it to the ESP32-S3 and reuses the existing Binaric drivers. `charm` is the PC tool, sharing `kernel-core`'s formats so both ends use one codec.
 
-**Tech Stack:** Rust; `binaric-embed`, `binaric`, `binaric-crypto-rt` (pinned git); `blake3`, `mldsa87-verify` (vendored mldsa-native; `fips204` in tests only); `esp-hal` 1.2, `esp-storage` 0.10; `serialport` 4; `espflash` 4.7.
+**Tech Stack:** Rust; `binaric-embed`, `binaric`, `binaric-crypto-rt` (pinned git); `blake3`, `mldsa87-verify` (vendored mldsa-native; `fips204` in tests only); `esp-hal` 1.3, `esp-storage` 0.11; `serialport` 4; `espflash` 4.7.
 
 **Spec:** `docs/superpowers/specs/2026-12-22-binaric-esp32-kernel-design.md`. Section numbers (§) below refer to it. The spec wins if the two disagree.
 
@@ -33,7 +33,7 @@
 ## File structure
 
 ```text
-Cargo.toml                 workspace: kernel-core, charm, mldsa87-verify (firmware excluded: other toolchain)
+Cargo.toml                 workspace: kernel-core, charm, firmware-logic, mldsa87-verify (firmware excluded: other toolchain)
 .gitignore
 mldsa87-verify/            ML-DSA-87 verification in 15 KB of stack, from vendored C
 kernel-core/src/
@@ -56,6 +56,8 @@ charm/src/
   output.rs                the filter for everything printed
   commands.rs              status, claim, push, owners, reset
 charm/tests/loopback.rs    charm against kernel-core in-process
+firmware-logic/            what the firmware needs no hardware for, tested on the PC: flash range and
+                           alignment, tick limit, watchdog times, crash counter, bounded USB I/O
 firmware/                  standalone crate, channel "esp"
   partitions.csv
   src/main.rs              boot, run loop
@@ -63,9 +65,11 @@ firmware/                  standalone crate, channel "esp"
   src/flash.rs             Flash over esp-storage
   src/usb.rs               non-blocking frame I/O
   src/ui.rs                claim prompt, reset countdown, idle screen
+  src/sys.rs               clock, watchdog, BOOT button
+  src/stack.rs             high-water mark
 tools/stack.py             worst-case stack of functions in a firmware image
 tools/emulator/run.sh      self-test, push and restart on an emulated ESP32-S3, no board needed
-tools/install.sh           backup and first install; --kernel-only for later
+tools/install.sh           first install; --backup before it, --kernel-only after it
 examples/                  demo apps for the acceptance run
 ```
 
@@ -1209,7 +1213,7 @@ Run: `timeout 110 cargo test --workspace && timeout 110 cargo clippy --workspace
 
 **Files:** Create everything under `firmware/`
 
-- [ ] **Step 1: Copy the base.** From `$BINARIC/firmware/esp32s3`: `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `.cargo/config.toml`, **`.cargo/esp-config.toml`** (the build fails without it), and `patches/`. Point `binaric-embed` at the pinned git revision, add `kernel-core = { path = "../kernel-core" }` and `esp-storage = { version = "0.10.0", features = ["esp32s3"] }`, and remove `embedded-sdmmc`.
+- [ ] **Step 1: Copy the base.** From `$BINARIC/firmware/esp32s3`: `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml`, `.cargo/config.toml`, **`.cargo/esp-config.toml`** (the build fails without it), but not `patches/`: with `esp-hal` 1.3.0 and `xtensa-lx-rt` 0.24.0 the patched reset code is upstream, and the emulator boots without the patch. Point `binaric-embed` at the pinned git revision, add `kernel-core = { path = "../kernel-core" }` and `esp-storage = { version = "0.11.0", features = ["esp32s3"] }`, and remove `embedded-sdmmc`.
 - [ ] **Step 2: Extract drivers.** Move the LCD, touch, codec, audio, LED and `EmbedHost` code from `$BINARIC/firmware/esp32s3/src/bin/main.rs` to `src/board.rs`. Drop the SD card, demo apps, OTA code and event watchers. A failed codec or touch controller must log and make its contract return `EIO`, not halt. A failed display still halts: claiming needs it. Add the 2-second tick deadline (§8): every contract and every internal wait checks it, samples BOOT, and returns `EIO` once it has passed; the run loop then treats the tick as failed.
 - [ ] **Step 3: Flash adapter** over `FlashStorage::{read_nor, write_nor, erase}`. Refuse any offset outside `STATE_BASE..CELLS_END`, so a kernel bug cannot overwrite the kernel. Handle `esp-storage`'s alignment rules with a small word-aligned bounce buffer.
   `alive()` reads the first word at `0x10000` and returns `Error::Flash` unless its first byte is `0xE9`, the magic of the kernel image. It must use the same `read_nor` path as `read`, not the memory-mapped cache, which would answer even if the chip does not, and it must not remember an earlier result. Clear the buffer to 0 before every read. This is the only access outside the range, and no write or erase gets such an exception. The kernel relies on it before it believes that flash is blank (spec §5.1), so never stub it with `Ok(())`.
@@ -1233,7 +1237,8 @@ loop:                                      # one app lifetime
         claim_bytes(now) is Some -> keep the prompt, or the countdown from button.held_ms(now); no ticks
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
-        app.tick(..)    -> Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
+        app.tick(..)    -> with the watchdog at 2.6 s instead of 10 s
+                           Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
                            Err: app_failed(); if not rolled back, wait 1 s without blocking USB; restart outer
 ```
@@ -1294,12 +1299,11 @@ Hardware steps run one at a time. Button steps need the user: say exactly what t
 - [ ] **Step 1: Save the factory firmware, before any write**
 
 ```bash
-mkdir -p backups
-timeout 1200 espflash read-flash --port /dev/ttyACM0 --non-interactive 0x0 0x820000 backups/fnk0104-factory.bin
+tools/install.sh --backup   # espflash read-flash 0x0 0x820000, and a .sha256; never overwrites
 stat -c %s backups/fnk0104-factory.bin   # 8519680
 ```
 
-Put this in `tools/install.sh`, which refuses to continue without a full-size backup. Run it in
+Without a full-size backup that matches its `.sha256`, `tools/install.sh` refuses to continue. Run it in
 the background. Restore with `espflash write-bin 0x0 backups/fnk0104-factory.bin`. In the backup,
 check everything from `0x400000` up (beyond the factory partitions): if it is not all `0xFF`, stop
 and ask the user, because the next step erases part of it.
@@ -1315,8 +1319,10 @@ bnr_state,data,undefined,0x610000,0x10000,
 bnr_cells,data,undefined,0x620000,0x200000,
 ```
 
-Erase only `otadata`, `bnr_state` and `bnr_cells` with `espflash erase-region`, then
-`espflash flash --chip esp32s3 --flash-size 16mb --partition-table partitions.csv`. Expect the
+Run `tools/install.sh`: `espflash flash --chip esp32s3 --flash-size 16mb --partition-table partitions.csv
+--partition-table-offset 0x8000`, then `espflash erase-region` for only `otadata`, `bnr_state` and `bnr_cells`.
+Without that offset, espflash 4.7 puts the table at 0xD000 and the bootloader does not find it. The kernel goes
+first because writing, unlike erasing, makes espflash stop the watchdog that a running kernel left on. Expect the
 idle screen, and `charm status` to say `unclaimed`. **Erasing `bnr_state` is an install step
 only**: use `--target-app-partition ota_0`, and `tools/install.sh --kernel-only` skips the erases, or it would un-charm the device.
 
