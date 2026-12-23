@@ -1,0 +1,3 @@
+; Version 2 of the title. Every other file here equals the one in ../counter.
+(program [] () -> (str i64)
+  (results "HELLO v2" 65504))

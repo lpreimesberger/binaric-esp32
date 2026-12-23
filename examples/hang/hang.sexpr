@@ -1,0 +1,11 @@
+; Each tick computes for far longer than the watchdog allows, inside the fuel limit.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  ((%d1 %ok %e)
+    (if (prim eq %t 0)
+      (then
+        ((%a %ok1 %e1) (periph fill_rect 0 %d 0 0 240 320 0))
+        ((%b %ok2 %e2) (periph draw_text 0 %a 24 130 "HANG" 4 63488 0))
+        (results %b (prim and %ok1 %ok2) (select %ok1 %e2 %e1)))
+      (else (results %d true 0))))
+  (%x (call @burn 90000))
+  (results %d1 (prim or %ok (prim eq %x 0)) %e))

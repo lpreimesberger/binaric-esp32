@@ -1,0 +1,12 @@
+; Demo app: a title and a silent tick counter. Six cells; `pad` is shared.
+(program [hw] ((%d (cap display:0)) (%t i64)) -> ((cap display:0) bool i64)
+  ((%d1 %ok1 %e1)
+    (if (prim eq %t 0)
+      (then
+        ((%a %b %c) (call @header %d))
+        (results %a %b %c))
+      (else (results %d true 0))))
+  ((%d2 %ok2 %e2) (call @count %d1 %t))
+  ((%d3 %ok3 %e3) (call @hundreds %d2 %t))
+  (results %d3 (prim and %ok1 (prim and %ok2 %ok3))
+    (select %ok1 (select %ok2 %e3 %e2) %e1)))

@@ -1,0 +1,6 @@
+; Clears the screen and draws the title.
+(program [hw] ((%d (cap display:0))) -> ((cap display:0) bool i64)
+  ((%title %colour) (call @theme))
+  ((%d1 %ok1 %e1) (periph fill_rect 0 %d 0 0 240 320 0))
+  ((%d2 %ok2 %e2) (periph draw_text 0 %d1 24 40 %title 4 %colour -1))
+  (results %d2 (prim and %ok1 %ok2) (select %ok1 %e2 %e1)))

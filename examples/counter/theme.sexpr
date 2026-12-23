@@ -1,0 +1,3 @@
+; The title and its RGB565 colour. The only cell that differs in counter-v2.
+(program [] () -> (str i64)
+  (results "HELLO v1" 2047))
