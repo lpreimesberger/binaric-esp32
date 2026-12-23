@@ -76,15 +76,17 @@ used=$(tail -c "+$((FACTORY_END + 1))" -- "$BACKUP" | tr -d '\377' | wc -c)
 [[ -f $TABLE ]] || die "no $TABLE"
 
 # The kernel first: writing makes espflash stop a watchdog that a running kernel left on, but
-# erasing does not, and the long erase could be cut off. The chip stays in download mode until
-# the last command.
+# erasing does not, and the long erase could be cut off. `no-reset-no-stub` leaves the chip in
+# espflash's own program, so that the kernel does not start between two commands and turn its
+# watchdog on again; the next command resets the chip into download mode. Plain `no-reset` does a
+# soft reset, which may start the kernel.
 # The table offset: espflash puts the table right before the first partition otherwise, and the
 # bootloader looks for it at 0x8000.
-esp flash --after no-reset --flash-size 16mb --partition-table "$TABLE" \
+esp flash --after no-reset-no-stub --flash-size 16mb --partition-table "$TABLE" \
     --partition-table-offset 0x8000 --target-app-partition ota_0 "$KERNEL"
 if [[ $mode == full ]]; then
-    esp erase-region --after no-reset 0x610000 0x10000  # bnr_state: owners, which app
-    esp erase-region --after no-reset 0x620000 0x200000 # bnr_cells
+    esp erase-region --after no-reset-no-stub 0x610000 0x10000  # bnr_state: owners, which app
+    esp erase-region --after no-reset-no-stub 0x620000 0x200000 # bnr_cells
 fi
 esp erase-region --after hard-reset 0xe000 0x2000 # otadata: start ota_0
 echo "Installed."
