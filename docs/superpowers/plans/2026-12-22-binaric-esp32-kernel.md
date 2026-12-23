@@ -1237,6 +1237,7 @@ loop:                                      # one app lifetime
         claim_bytes(now) is Some -> keep the prompt, or the countdown from button.held_ms(now); no ticks
         Commit          -> leave the inner loop (frees the arena), kernel.commit, reply, restart outer
         OwnersChanged   -> restart outer
+        BOOT is down, or was in the last 30 ms -> no tick (Boot::may_run)
         app.tick(..)    -> with the watchdog at 2.6 s instead of 10 s
                            Ok: tick += 1, healthy(now), confirm() at 100 good ticks,
                            next tick starts at least 10 ms after this one
@@ -1272,7 +1273,7 @@ and drivers, and the 16 KiB that must remain (Task 9). That makes **128 KiB**. S
   - keep one app's lifetime (`App::validate` and the tick loop) in its own `#[inline(never)]`
     function, and call `load` and `commit` outside it. Otherwise its `App` is on the stack during
     `commit` too, and the peak is 122 KB before any allowance;
-  - put the arena in an uninitialized `#[esp_hal::ram(reclaimed)]` static (73,744 bytes on the S3).
+  - put the arena in an uninitialized `#[esp_hal::ram(reclaimed)]` static (65,552 bytes on the S3, 16 more than the arena).
     It is still needed. Of the 342 KB main segment, `Kernel` takes 61 KB, `Session` 33 KB,
     `VmScratch` 6 KB, and the existing firmware's code in RAM, audio ring and driver data 48 KB. That
     leaves about 186 KiB for the stack, but only about 122 KiB if the arena is in there too;
@@ -1336,7 +1337,10 @@ only**: use `--target-app-partition ota_0`, and `tools/install.sh --kernel-only`
   6. Push `trap`: it rolls back to `v2`.
   7. Unplug during a push, three times at different points: the old or the new app runs.
   8. Rotate owners using the backup key, with `--device` from `charm status`.
-  9. The user holds BOOT for 10 seconds: unclaimed, and the app is gone.
+  9. The user holds BOOT for 10 seconds: unclaimed, and the app is gone. Note how long the reset takes, also when all slots are blank already.
+  10. The same while an app runs whose ticks compute for about 1.5 seconds without a contract: reset within 13 seconds of pressing. `charm status` is answered while that app runs.
+  11. Push an app that never finishes a tick (a loop without fuel or contracts). Expect reset reason `0x9` in the log. On trial, it rolls back to the app before it, or to idle if there is none. To test the crash counter, use an app that is confirmed first and hangs later (after 200 ticks): three resets, the counter going up in the log, then idle with USB and BOOT working.
+  12. Hold BOOT through one of those resets: the kernel must start, not the chip's download mode. If it does not, write that down as a limit of the factory reset.
 - [ ] **Step 5: Soak** for 10 minutes in the background with an app running and a `STATUS` every 5 seconds: no resets, no lost replies.
 - [ ] **Step 6: Document.** `README.md`: what it is, build, flash, claim, push, recovery, and the threat model in plain words, including that v1 does not stop someone holding the board. Copy the measured numbers. Commit `docs: usage and acceptance results`.
 

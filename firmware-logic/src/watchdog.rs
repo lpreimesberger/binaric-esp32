@@ -15,14 +15,17 @@ const I2C_CLEAR_MS: u32 = 50;
 /// The longest that one contract can go on after the time is up: an I2C transfer on a stuck bus.
 /// Drawing checks the time after every 480 bytes, which take 0.1 ms.
 const LONGEST_OP_MS: u32 = 2 * I2C_MS + 2 * I2C_CLEAR_MS;
-/// Generous for the 100,000 instructions that a tick may still have when a contract fails at the
-/// limit. Upstream measured 47,000 in 121 ms on this board, with the drawing.
-const FUEL_LEFT_MS: u32 = 300;
+/// For what an app still computes after a contract failed at the limit. Upstream's largest demo
+/// takes 121 ms for a whole tick on this board, with the drawing.
+const WIND_DOWN_MS: u32 = 300;
 /// The watchdog runs on the chip's RC oscillator, calibrated only at startup.
 const CLOCK_ERROR_PERCENT: u32 = 5;
-// So a tick that the time limit ends is never taken for a hang.
+// So the watchdog never ends a tick that is within the limit, nor one that returns soon after a
+// contract failed at the limit. It does end one that computes on. Fuel does not prevent that: some
+// backward jumps are free. Such a tick has failed already, and the trial or the crash counter
+// deals with the reset.
 const _: () = assert!(
-    LIMIT_MS as u32 + LONGEST_OP_MS + FUEL_LEFT_MS < TICK_MS * (100 - CLOCK_ERROR_PERCENT) / 100
+    LIMIT_MS as u32 + LONGEST_OP_MS + WIND_DOWN_MS < TICK_MS * (100 - CLOCK_ERROR_PERCENT) / 100
 );
 
 pub trait Watchdog {

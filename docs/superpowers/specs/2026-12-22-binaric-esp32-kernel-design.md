@@ -215,11 +215,15 @@ A confirmed app that hits a VM error is restarted from tick 0 after one second.
   letting go early accepts the claim. An app starts again from tick 0 after a claim prompt or a
   countdown, because it has to draw its screen again. It erases all cell slots first, then writes an unclaimed
   snapshot to both banks. Power loss part-way leaves the device still owned, possibly without its
-  app; hold again to finish. The erase feeds the watchdog after every sector and skips sectors
-  that are already blank. Then it checks that all of them are blank and, before and after that
+  app; hold again to finish. The watchdog is fed after every erased sector. Sectors that
+  are already blank are skipped without that: reading all 2 MiB takes an estimated 0.5 s, not yet
+  measured, of the watchdog's 10 s. Then it checks that all of them are blank and, before and after that
   check, that the chip answers (§5.1); otherwise the reset fails. There is no USB command for this.
 - The button is debounced for 30 ms. After a restart, or a gap of over a second between two
   samples, a hold starts again and a press needs a new release first.
+- While BOOT is down, and for 30 ms after, no app starts and no tick begins. An app that computes
+  for over a second per tick would otherwise break off every hold and prevent the factory reset. A
+  press of under 2 seconds only pauses the app; the pause is neither a good tick nor a failed one.
 - **Lost keys**: the backup is a second owner key. With all keys lost, factory reset is the
   way back.
 
@@ -235,8 +239,9 @@ The root is called once per tick:
 - Allowed effects: `HW` only. There are no GPIO grants, so an app cannot watch BOOT.
 - `state` starts at 0. If present in the arguments it must be in the results.
 - `ok = false` is logged, and is not a VM error.
-- 100,000 fuel per tick. A runaway loop is a VM error.
-- Fuel does not bound time (one tone can last 10 seconds), so each tick also has a 2-second
+- 100,000 fuel per tick; running out is a VM error. But fuel bounds neither instructions nor time:
+  some backward jumps are free, and one tone can last 10 seconds. A loop that uses no fuel and no
+  contract is ended by the watchdog (§12). And each tick also has a 2-second
   wall-clock limit. Past it, hardware contracts stop waiting and return `EIO`, and the tick counts
   as a VM error. Waits inside contracts keep sampling BOOT.
 - Ticks start at least 10 ms apart, so a trial lasts at least one second.
@@ -330,7 +335,7 @@ of state and pending manifest, and 32 KiB of audio ring. The parsed images (34 K
 stack. The deepest use of the stack is checking a new app's images, about 88 KB, because two sets
 of them exist for a moment. An ML-DSA-87 check needs 15 KB, and a tick 11 KB plus the drivers, both
 on top of the running app's images. The build must leave at least 128 KiB for the stack. The cell
-buffer goes in the S3's reclaimed bootloader RAM (about 72 KiB): in main RAM it would leave the
+buffer goes in the S3's reclaimed bootloader RAM (65,552 bytes, so 16 to spare): in main RAM it would leave the
 stack less than that. As built, 188 KiB are left for it, and the deepest known chain takes 90 KiB
 plus an estimated 14 KiB for recursion over types. The kernel enables no interrupts. The real peak is measured on the board. No PSRAM is used.
 

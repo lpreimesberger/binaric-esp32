@@ -8,8 +8,9 @@ use critical_section::Mutex;
 use esp_hal::gpio::Input;
 use esp_hal::rtc_cntl::{Rwdt, RwdtStage, RwdtStageAction, SocResetReason};
 use esp_hal::time::{Duration, Instant};
+use firmware_logic::boot::Boot;
 use firmware_logic::watchdog::{LONG_MS, POWER_ON, RTC_WATCHDOG_CORE, Watchdog};
-use kernel_core::button::{Button, Press};
+use kernel_core::button::Press;
 
 /// Milliseconds since startup. Never goes back: upstream saw the raw timer do that on this board.
 pub fn now_ms() -> u64 {
@@ -68,31 +69,27 @@ impl Watchdog for Hardware {
     }
 }
 
-struct Boot {
+struct Input0 {
     /// GPIO0, low while pressed.
     pin: Option<Input<'static>>,
-    button: Button,
-    /// `Session::prompt_since`, as of the run loop's last pass.
-    prompt: Option<u64>,
-    /// `Button` reports a press once, so it stays here until the run loop takes it.
-    press: Option<Press>,
+    boot: Boot,
 }
-static BOOT: Mutex<RefCell<Boot>> = Mutex::new(RefCell::new(Boot {
+static BOOT: Mutex<RefCell<Input0>> = Mutex::new(RefCell::new(Input0 {
     pin: None,
-    button: Button::new(),
-    prompt: None,
-    press: None,
+    boot: Boot::new(),
 }));
+
+fn boot<T>(f: impl FnOnce(&mut Boot) -> T) -> T {
+    critical_section::with(|cs| f(&mut BOOT.borrow_ref_mut(cs).boot))
+}
 
 pub fn start_button(pin: Input<'static>) {
     critical_section::with(|cs| BOOT.borrow_ref_mut(cs).pin = Some(pin));
 }
 
-/// Tells `sample` which prompt a press answers. The run loop does this in every pass, so it is
-/// None during ticks and flash writes. It may outlive its claim by a moment; whoever acts on the
-/// press asks the session again.
+/// See `Boot::set_prompt`.
 pub fn set_prompt(prompt: Option<u64>) {
-    critical_section::with(|cs| BOOT.borrow_ref_mut(cs).prompt = prompt);
+    boot(|b| b.set_prompt(prompt));
 }
 
 /// Samples BOOT and returns the time. Everything that takes long or waits calls this, because a
@@ -100,30 +97,32 @@ pub fn set_prompt(prompt: Option<u64>) {
 pub fn sample() -> u64 {
     let now = now_ms();
     critical_section::with(|cs| {
-        let boot = &mut *BOOT.borrow_ref_mut(cs);
-        let down = boot.pin.as_ref().is_some_and(|p| p.is_low());
-        match boot.button.sample(down, now, boot.prompt) {
-            // Nothing may replace a factory reset that the run loop has not seen yet.
-            Some(p) if boot.press != Some(Press::Held10s) => boot.press = Some(p),
-            _ => {}
-        }
+        let input = &mut *BOOT.borrow_ref_mut(cs);
+        let down = input.pin.as_ref().is_some_and(|p| p.is_low());
+        input.boot.sample(down, now);
     });
     now
 }
 
 /// What the button did, once.
 pub fn take_press() -> Option<Press> {
-    critical_section::with(|cs| BOOT.borrow_ref_mut(cs).press.take())
+    boot(Boot::take_press)
 }
 
 /// Whether a factory reset waits for the run loop.
 pub fn reset_wanted() -> bool {
-    critical_section::with(|cs| BOOT.borrow_ref(cs).press == Some(Press::Held10s))
+    boot(|b| b.reset_wanted())
 }
 
 pub fn held_ms() -> u64 {
     let now = now_ms();
-    critical_section::with(|cs| BOOT.borrow_ref(cs).button.held_ms(now))
+    boot(|b| b.held_ms(now))
+}
+
+/// Whether BOOT lets an app start, or start a tick. Takes a sample.
+pub fn may_run() -> bool {
+    let now = sample();
+    boot(|b| b.may_run(now))
 }
 
 /// Runs after every erase and every `alive` of the flash.

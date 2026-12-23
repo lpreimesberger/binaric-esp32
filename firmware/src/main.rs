@@ -21,6 +21,7 @@ use esp_hal::efuse;
 use esp_hal::gpio::{Input, InputConfig, Pull};
 use esp_hal::rtc_cntl::{Rtc, reset_reason};
 use esp_hal::system::Cpu;
+use firmware_logic::boot::COUNTDOWN_MS;
 use firmware_logic::port::{Intake, Taken};
 use firmware_logic::tick::{End, TRIAL_TICKS};
 use firmware_logic::watchdog::{Crashes, POWER_ON, TickGuard, abnormal};
@@ -40,8 +41,6 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const BOARD_ID: [u8; 8] = *b"fnk0104\0";
 /// Before a failed app starts again.
 const RESTART_MS: u64 = 1_000;
-/// BOOT held for this long can no longer be a yes, so show where it leads.
-const COUNTDOWN_MS: u64 = 2_000;
 
 /// The cells of the running app. In the memory of the finished bootloader, which leaves more of
 /// the main RAM for the stack.
@@ -333,7 +332,8 @@ impl Machine {
             match self.pass() {
                 Err(exit) => return exit,
                 Ok(false) => continue,
-                Ok(true) if sys::now_ms() < next => continue,
+                // Not while BOOT is down, or slow ticks would break off every hold.
+                Ok(true) if sys::now_ms() < next || !sys::may_run() => continue,
                 Ok(true) => {}
             }
             let r = {
@@ -382,7 +382,7 @@ impl Machine {
                 Err(exit) => return exit,
                 Ok(false) => {}
                 Ok(true) => {
-                    if until.is_some_and(|t| sys::now_ms() >= t) {
+                    if until.is_some_and(|t| sys::now_ms() >= t) && sys::may_run() {
                         return Exit::Reload;
                     }
                     self.show(Screen::Idle {
@@ -396,8 +396,8 @@ impl Machine {
         }
     }
 
-    /// Serves the button and at most one request. `Ok(true)`: nothing keeps the app from its next
-    /// tick.
+    /// Serves the button and at most one request. `Ok(true)`: the screen is the app's, and no
+    /// request keeps it from its next tick.
     fn pass(&mut self) -> Result<bool, Exit> {
         sys::feed();
         sys::set_prompt(self.session.prompt_since(sys::now_ms()));
