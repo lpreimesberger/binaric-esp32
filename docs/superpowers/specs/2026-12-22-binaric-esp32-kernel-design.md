@@ -207,6 +207,10 @@ A start that no watchdog caused shows the start screen for 2 seconds between loa
 tick 0. Requests and BOOT are served meanwhile. After a watchdog reset there is no such delay, or a
 trial that hangs would take longer than `charm push` waits for it.
 
+The kernel's screens are painted into the copy of the screen in PSRAM and sent in one go. Only the
+message about a failed self-test uses the simple font and no copy, because the PSRAM may be what
+failed.
+
 ## 7. Charming and reset
 
 - **Claim** works only when unclaimed. The screen shows the fingerprint and "Press BOOT to

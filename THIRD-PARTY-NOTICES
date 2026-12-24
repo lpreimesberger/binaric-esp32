@@ -66,7 +66,7 @@ DejaVu Sans Mono
 ----------------
 
 The smooth font of draw_text/2, in the binaric-embed crate: a subset, turned into pixels, so a
-modified copy. Its license and notices, from crates/binaric-embed/fonts/LICENSE-DejaVu.txt:
+modified copy. The word "Binaric" on the start screen is such a copy too, from DejaVu Sans Bold. Its license and notices, from crates/binaric-embed/fonts/LICENSE-DejaVu.txt:
 
 Fonts are (c) Bitstream (see below). DejaVu changes are in public domain.
 Glyphs imported from Arev fonts are (c) Tavmjong Bah (see below)
