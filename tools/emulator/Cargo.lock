@@ -117,7 +117,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "binaric"
 version = "0.1.0"
-source = "git+https://github.com/lpreimesberger/Binaric.git?rev=f4acac54ad641598661f8e832fc4a33cf232e1da#f4acac54ad641598661f8e832fc4a33cf232e1da"
+source = "git+https://github.com/lpreimesberger/Binaric.git?rev=64dbcd798125df585c994158c82cf06642268d54#64dbcd798125df585c994158c82cf06642268d54"
 dependencies = [
  "binaric-crypto-rt",
  "binaric-embed",
@@ -132,7 +132,7 @@ dependencies = [
 [[package]]
 name = "binaric-crypto-rt"
 version = "0.1.0"
-source = "git+https://github.com/lpreimesberger/Binaric.git?rev=f4acac54ad641598661f8e832fc4a33cf232e1da#f4acac54ad641598661f8e832fc4a33cf232e1da"
+source = "git+https://github.com/lpreimesberger/Binaric.git?rev=64dbcd798125df585c994158c82cf06642268d54#64dbcd798125df585c994158c82cf06642268d54"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -157,7 +157,7 @@ dependencies = [
 [[package]]
 name = "binaric-embed"
 version = "0.1.0"
-source = "git+https://github.com/lpreimesberger/Binaric.git?rev=f4acac54ad641598661f8e832fc4a33cf232e1da#f4acac54ad641598661f8e832fc4a33cf232e1da"
+source = "git+https://github.com/lpreimesberger/Binaric.git?rev=64dbcd798125df585c994158c82cf06642268d54#64dbcd798125df585c994158c82cf06642268d54"
 dependencies = [
  "binaric-crypto-rt",
  "ed25519-dalek",

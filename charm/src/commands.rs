@@ -564,8 +564,8 @@ fn fill(cx: &mut Cx, app: &Package, manifest: &[u8], m: &Manifest) -> Result<()>
     let r = retry(|| {
         send(cx.link, MANIFEST, manifest)?;
         let reply = ask(cx.link, END, b"")?;
-        let missing = <[u8; 2]>::try_from(&*reply)
-            .map(u16::from_le_bytes)
+        let missing = <[u8; 8]>::try_from(&*reply)
+            .map(u64::from_le_bytes)
             .map_err(|_| Link(anyhow!("the device sent a malformed reply")))?;
         for (i, e) in m.entries().enumerate() {
             if missing & (1 << i) == 0 {

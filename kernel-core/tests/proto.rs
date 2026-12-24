@@ -236,7 +236,10 @@ fn sessions_and_decoders_can_be_statics() {
 fn an_app_goes_through_the_protocol() {
     let mut r = Rig::blank();
     let c = counter(7);
-    assert_eq!(r.upload(MANIFEST, &c.manifest(None, 1)), [0, 0b11, 0]);
+    assert_eq!(
+        r.upload(MANIFEST, &c.manifest(None, 1)),
+        [0, 0b11, 0, 0, 0, 0, 0, 0, 0]
+    );
     for (_, b) in &c.cells {
         assert_eq!(r.ask(COMMIT, b""), no(Error::MissingCells));
         assert_eq!(r.action, Action::None);
@@ -247,7 +250,7 @@ fn an_app_goes_through_the_protocol() {
     r.d.commit().unwrap();
     assert_eq!(r.d.answer(), Some(7));
     // Nothing is missing the second time.
-    assert_eq!(r.upload(MANIFEST, &c.manifest(None, 2)), [0, 0, 0]);
+    assert_eq!(r.upload(MANIFEST, &c.manifest(None, 2)), [0; 9]);
 }
 
 /// Acting on a commit stops the running app, so one that must fail may not get that far.

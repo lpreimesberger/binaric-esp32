@@ -5,7 +5,8 @@ use crate::owners::MAX_OWNERS;
 use crate::sig::key_id;
 use crate::{Error, Hash, Result};
 
-pub const VERSION: u8 = 1;
+/// 2: the reply to a manifest names 64 cells, not 16.
+pub const VERSION: u8 = 2;
 pub const STATUS_LEN: usize = 20 + MAX_OWNERS * 8 + 4 + 32 + 2;
 
 /// The status block of §9.

@@ -39,7 +39,8 @@ of app code, and any change to the main Binaric repository.
 
 The VM (`binaric-embed`), compiler (`binaric`) and signer (`binaric-crypto-rt`) come from
 `https://github.com/lpreimesberger/Binaric.git`, pinned to
-`f4acac54ad641598661f8e832fc4a33cf232e1da`. Drivers are copied from its `firmware/esp32s3`.
+`64dbcd798125df585c994158c82cf06642268d54`, with its feature `wide-calls`: 16 call arguments, call
+targets and nested calls instead of 8. Drivers are copied from its `firmware/esp32s3`.
 
 ## 3. Trust chain
 
@@ -67,7 +68,7 @@ unknown versions.
 | 0 | 4 | magic `BMAN` |
 | 4 | 1 | format = 1 |
 | 5 | 1 | alg: 0 unsigned, 2 ML-DSA-87 |
-| 6 | 2 | cell_count, 1..=16 |
+| 6 | 2 | cell_count, 1..=64 |
 | 8 | 8 | key_id: first 8 bytes of the signer's public key; zero if unsigned |
 | 16 | 8 | target board id, ASCII, zero-padded |
 | 24 | 4 | seq |
@@ -76,8 +77,8 @@ unknown versions.
 | 64 | 72 x n | entries: core_hash 32, blob_hash 32, len u32, reserved u32 = 0 |
 | end | 0 or 4627 | signature over every preceding byte |
 
-Entries are strictly ascending by `core_hash`. `len` is 1..=32,704, and the lengths sum to at
-most 65,536. The ML-DSA context string is `binaric-manifest/1`. Maximum size is 5,843 bytes.
+Entries are strictly ascending by `core_hash`. `len` is 1..=8,128, and the lengths sum to at
+most 65,536. The ML-DSA context string is `binaric-manifest/1`. Maximum size is 9,299 bytes.
 
 `key_id` only narrows the search: every owner key that matches it is tried.
 
@@ -131,7 +132,7 @@ another of that owner's boards whose floor is lower.
 | `ota_0` | 0x10000 | 3 MiB | the kernel |
 | `ota_1` | 0x310000 | 3 MiB | reserved for later kernel updates |
 | `bnr_state` | 0x610000 | 64 KiB | two 32 KiB state banks |
-| `bnr_cells` | 0x620000 | 2 MiB | 64 cell slots of 32 KiB |
+| `bnr_cells` | 0x620000 | 2 MiB | 256 cell slots of 8 KiB (64 of 32 KiB before v0.3.0; cells that fit are still found) |
 
 ### 5.1 State banks
 
@@ -277,7 +278,7 @@ valid frame are log text on the PC and ignored on the device.
 | 1 `STATUS` | empty | status block, below |
 | 2 `BEGIN` | kind u8, total u32, BLAKE3 32 | result |
 | 3 `DATA` | offset u32, up to 1024 bytes, in order | result |
-| 4 `END` | empty | result, plus the missing bitmap u16 for a manifest |
+| 4 `END` | empty | result, plus the missing bitmap u64 for a manifest (u16 in protocol version 1) |
 | 5 `COMMIT` | empty | result |
 
 Upload kinds: 1 manifest, 2 cell, 3 claim, 4 owner change. A reply has type `0x80 | request`
@@ -286,7 +287,7 @@ and the PC polls `STATUS`. Right after
 another claim ended it returns `TooSoon` instead (§7). Uploads idle for 5 seconds are dropped. `COMMIT` without a pending
 manifest, or with cells missing, is refused. `BEGIN` refuses a size over the limit for its kind.
 
-The status block carries: protocol version, board id, device_id, state (unclaimed, claimed or
+The status block carries: protocol version (2), board id, device_id, state (unclaimed, claimed or
 corrupt), claim progress (none, waiting, accepted or timed out), owner count and key ids,
 `seq_floor`, active root (or zeros), app state (idle, trial or confirmed), and the last error.
 
@@ -338,14 +339,14 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
   layout touches) with `--backup`, and refuses to write without that. It writes the partition table
   and kernel, and erases `otadata`, `bnr_state` and `bnr_cells`. `tools/install.sh --kernel-only` updates the kernel and preserves the state.
 
-RAM: one 64 KiB cell buffer, one 32 KiB upload buffer, one 32 KiB state-bank buffer, about 30 KiB
-of state and pending manifest, and 32 KiB of audio ring. The parsed images (34 KB) are on the
-stack. The deepest use of the stack is checking a new app's images, about 88 KB, because two sets
-of them exist for a moment. An ML-DSA-87 check needs 15 KB, and a tick 11 KB plus the drivers, both
-on top of the running app's images. The build must leave at least 128 KiB for the stack. The cell
-buffer goes in the S3's reclaimed bootloader RAM (65,552 bytes, so 16 to spare): in main RAM it would leave the
-stack less than that. As built, 188 KiB are left for it, and the deepest known chain takes 90 KiB
-plus an estimated 14 KiB for recursion over types. The kernel enables no interrupts. The peak measured on the board is 89 KiB. No PSRAM is used.
+RAM: one 64 KiB cell buffer, one 15 KiB upload buffer, one 32 KiB state-bank buffer, the state and
+pending manifest, a 16 KiB app arena, and 32 KiB of audio ring. The parsed images of up to 64 cells
+take about 314 KB and are in PSRAM; nothing secret and nothing that must survive is there. A board
+whose PSRAM does not answer shows the failed self-test and stops. The build must leave at least
+128 KiB for the stack. The cell buffer goes in the S3's reclaimed bootloader RAM (65,552 bytes, so
+16 to spare): in main RAM it would leave the stack less than that. As built, 178,016 bytes are left
+for the stack, and 132,692 of them were never used after a push, load and commit of a 50-cell app.
+The kernel enables no interrupts.
 
 ## 13. Done means
 

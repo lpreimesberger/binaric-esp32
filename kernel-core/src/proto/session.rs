@@ -13,7 +13,7 @@ pub const OWNERS: u8 = 4;
 
 /// Most bytes one `DATA` carries.
 pub const MAX_DATA: usize = 1024;
-const MAX_UPLOAD: usize = MAX_CELL_LEN as usize;
+const MAX_UPLOAD: usize = MAX_CHANGE; // the longest kind, see `limit`
 const UPLOAD_IDLE_MS: u64 = 5_000;
 const CLAIM_MS: u64 = 30_000;
 /// How long no claim is taken after one ended without being accepted. Otherwise another one could
@@ -54,7 +54,7 @@ struct Upload {
     last_ms: u64,
 }
 
-/// The device's end of the protocol. About 33 KB: keep it in a static on the device.
+/// The device's end of the protocol. About 15 KB: keep it in a static on the device.
 ///
 /// `now_ms` is any clock that does not go back.
 pub struct Session {
@@ -86,7 +86,7 @@ fn limit(kind: u8) -> Option<usize> {
     }
 }
 const _: () = assert!(
-    MAX_MANIFEST <= MAX_UPLOAD && MAX_CLAIM <= MAX_UPLOAD && MAX_CHANGE <= MAX_UPLOAD,
+    MAX_MANIFEST <= MAX_UPLOAD && MAX_CLAIM <= MAX_UPLOAD && MAX_CELL_LEN as usize <= MAX_UPLOAD,
     "every kind fits the buffer"
 );
 
@@ -144,8 +144,8 @@ impl Session {
         match (action, result) {
             (Action::Commit, _) => (0, action),
             (_, Ok(Some(missing))) => {
-                reply[1..3].copy_from_slice(&missing.to_le_bytes());
-                (3, action)
+                reply[1..9].copy_from_slice(&missing.to_le_bytes());
+                (9, action)
             }
             _ => (1, action),
         }
@@ -213,7 +213,7 @@ impl Session {
         kind: u8,
         payload: &[u8],
         now_ms: u64,
-    ) -> (Result<Option<u16>>, Action) {
+    ) -> (Result<Option<u64>>, Action) {
         let refuse = |e| (Err(e), Action::None);
         if self.claim == ClaimProgress::Waiting {
             return refuse(Error::AwaitingPresence); // `buf` is what the screen shows
@@ -266,7 +266,7 @@ impl Session {
         crashes: &mut u8,
         u: &Upload,
         now_ms: u64,
-    ) -> (Result<Option<u16>>, Action) {
+    ) -> (Result<Option<u64>>, Action) {
         let bytes = &self.buf[..u.total as usize]; // `begin` checked it against `limit`
         if crate::hash(bytes) != u.hash {
             return (Err(Error::HashMismatch), Action::None);

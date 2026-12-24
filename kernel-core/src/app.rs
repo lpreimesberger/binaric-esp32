@@ -3,7 +3,7 @@
 use crate::manifest::{Manifest, MAX_CELLS, MAX_TOTAL};
 use crate::{Error, Result};
 use binaric_embed::{
-    vm_exec, EmbedError, EmbedHost, HostArg, HostResult, HwGrants, ResourceId, SliceResolver,
+    vm_exec, EmbedError, EmbedHost, EmbedResolver, HostArg, HostResult, HwGrants, ResourceId,
     ValType, VmScratch, XipImage, BIRC_MAGIC, BIRC_VERSION, FLAG_SUM_TYPES, MAX_SUMS,
     MAX_SUM_FIELDS, MAX_SUM_VARIANTS,
 };
@@ -23,7 +23,9 @@ const CAPS: [ResourceId; 4] = [
     ResourceId::Led(0),
     ResourceId::Display(0),
 ];
-/// The firmware runs apps in a `VmScratch<160, 1024>`.
+/// What apps run in: registers for one chain of calls, and bytes for strings and buffers.
+pub type Scratch = VmScratch<384, 16_384>;
+/// For one cell.
 const MAX_REGS: u16 = 160;
 const FUEL: u64 = 100_000;
 /// Upstream's `MAX_TYPES`: no valid image nests channel types deeper than its type table holds.
@@ -40,33 +42,72 @@ pub struct Layout {
     pub root: usize,
 }
 
-/// The validated images; `images[root]` is the entry. Unused places repeat image 0.
-/// About 35 KB, on the caller's stack.
-pub struct App<'a> {
-    images: [XipImage<'a>; MAX_CELLS],
-    count: usize,
+/// Room for a validated cell, about 5 KB.
+pub type Slot<'a> = Option<XipImage<'a>>;
+
+/// The validated images, sorted by hash like the manifest.
+struct Images<'s, 'a>(&'s [Slot<'a>]);
+
+impl EmbedResolver for Images<'_, '_> {
+    fn resolve(&self, hash: &[u8; 32]) -> Option<&XipImage<'_>> {
+        let i = self
+            .0
+            .binary_search_by(|s| s.as_ref().map(|i| &i.core_hash).cmp(&Some(hash)))
+            .ok()?;
+        self.0[i].as_ref()
+    }
+}
+
+pub struct App<'s, 'a> {
+    images: Images<'s, 'a>,
     root: usize,
     has_state: bool,
 }
 
-impl<'a> App<'a> {
+/// `App::validate` without keeping anything.
+pub fn check(arena: &[u8], layout: &Layout, m: &Manifest) -> Result<()> {
+    walk(arena, layout, m, |_, _| Ok(())).map(|_| ())
+}
+
+/// Checks every cell and the root's signature, and hands on each image. Returns whether the app
+/// has a state.
+fn walk<'a>(
+    arena: &'a [u8],
+    layout: &Layout,
+    m: &Manifest,
+    mut keep: impl FnMut(usize, XipImage<'a>) -> Result<()>,
+) -> Result<bool> {
+    let count = m.count(); // 1..=MAX_CELLS
+    if layout.count != count || layout.root >= count || m.entry(layout.root).core_hash != m.root() {
+        return Err(Error::Malformed);
+    }
+    let mut entry = Err(Error::BadEntry);
+    for i in 0..count {
+        let image = image(arena, layout, m, i)?;
+        if i == layout.root {
+            entry = check_entry(&image);
+        }
+        keep(i, image)?;
+    }
+    entry // last, so that a bad cell is reported first
+}
+
+impl<'s, 'a> App<'s, 'a> {
     /// Checks every cell and the root's signature. The caller has checked the blob hashes.
-    pub fn validate(arena: &'a [u8], layout: &Layout, m: &Manifest) -> Result<Self> {
-        let count = m.count(); // 1..=MAX_CELLS
-        if layout.count != count
-            || layout.root >= count
-            || m.entry(layout.root).core_hash != m.root()
-        {
-            return Err(Error::Malformed);
-        }
-        let mut images = [image(arena, layout, m, 0)?; MAX_CELLS];
-        for (i, slot) in images.iter_mut().enumerate().take(count).skip(1) {
-            *slot = image(arena, layout, m, i)?;
-        }
-        let has_state = check_entry(&images[layout.root])?;
+    /// `room` needs a place for every cell.
+    pub fn validate(
+        arena: &'a [u8],
+        layout: &Layout,
+        m: &Manifest,
+        room: &'s mut [Slot<'a>],
+    ) -> Result<Self> {
+        let room = room.get_mut(..m.count()).ok_or(Error::Malformed)?;
+        let has_state = walk(arena, layout, m, |i, image| {
+            room[i] = Some(image);
+            Ok(())
+        })?;
         Ok(Self {
-            images,
-            count,
+            images: Images(room),
             root: layout.root,
             has_state,
         })
@@ -80,7 +121,7 @@ impl<'a> App<'a> {
         tick: i64,
         state: i64,
     ) -> Result<(bool, i64, i64)> {
-        let root = &self.images[self.root];
+        let root = self.images.0[self.root].as_ref().ok_or(Error::AppFailed)?;
         let types = root.arg_slice();
         let caps = types.len() - 1 - usize::from(self.has_state);
         let mut args = [HostArg::I64(0); CAPS.len() + 2];
@@ -95,7 +136,7 @@ impl<'a> App<'a> {
             root,
             &args[..types.len()],
             host,
-            &SliceResolver(&self.images[..self.count]),
+            &self.images,
             scratch,
             FUEL,
         )

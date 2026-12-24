@@ -1,13 +1,15 @@
 use crate::flash::{Flash, CELLS_BASE, CELLS_END, SECTOR};
-use crate::manifest::{Entry, MAX_CELL_LEN};
+use crate::manifest::{Entry, MAX_CELLS, MAX_CELL_LEN};
 use crate::{Error, Hash, Result};
 
-pub const SLOTS: u32 = 64;
-pub const SLOT: u32 = 32 * 1024;
+/// Room for three apps that share nothing: the active, the previous and the pending one.
+pub const SLOTS: u32 = 256;
+pub const SLOT: u32 = 8 * 1024;
 const HEAD: usize = 64; // magic, length, blob_hash at 8..40, zeros
 const CHUNK: usize = 256;
 
 const _: () = assert!(CELLS_BASE + SLOTS * SLOT == CELLS_END);
+const _: () = assert!(SLOTS as usize >= 3 * MAX_CELLS);
 const _: () = assert!(HEAD as u32 + MAX_CELL_LEN <= SLOT);
 
 fn base(slot: u32) -> u32 {

@@ -1,8 +1,7 @@
 mod common;
-use binaric_embed::VmScratch;
 use common::*;
 use kernel_core::app::*;
-use kernel_core::manifest::{Manifest, MAX_CELLS};
+use kernel_core::manifest::{Manifest, MAX_CELLS, MAX_CELL_LEN};
 use kernel_core::{Error, Result};
 
 /// An app laid out in memory the way the kernel does it.
@@ -31,26 +30,32 @@ fn lay_out(c: &Cells) -> Loaded {
 }
 
 impl Loaded {
-    fn app(&self) -> Result<App<'_>> {
+    fn app<'s, 'a>(&'a self, room: &'s mut [Slot<'a>]) -> Result<App<'s, 'a>> {
         App::validate(
             &self.arena,
             &self.layout,
             &Manifest::parse(&self.manifest).unwrap(),
+            room,
         )
     }
 }
 
-fn check(c: &Cells) -> Result<()> {
-    lay_out(c).app().map(|_| ())
+fn room<'a>() -> Vec<Slot<'a>> {
+    vec![None; MAX_CELLS]
+}
+
+fn check_cells(c: &Cells) -> Result<()> {
+    lay_out(c).app(&mut room()).map(|_| ())
 }
 fn check_source(src: &str) -> Result<()> {
-    check(&compile(&[("root", src)]))
+    check_cells(&compile(&[("root", src)]))
 }
 /// Runs one tick with no state.
 fn tick_once(c: &Cells, host: &mut Host) -> Result<(bool, i64, i64)> {
     let l = lay_out(c);
-    let app = l.app().unwrap();
-    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
+    let mut room = room();
+    let app = l.app(&mut room).unwrap();
+    let mut scratch = Box::new(Scratch::new());
     app.tick(host, &mut scratch, 0, 0)
 }
 
@@ -59,8 +64,9 @@ fn a_two_cell_app_carries_state_across_ticks() {
     let c = counter(3);
     assert_eq!(c.cells.len(), 2);
     let l = lay_out(&c);
-    let app = l.app().unwrap();
-    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
+    let mut room = room();
+    let app = l.app(&mut room).unwrap();
+    let mut scratch = Box::new(Scratch::new());
     let mut state = 0;
     for tick in 0..10 {
         let r = app.tick(&mut Host::default(), &mut scratch, tick, state);
@@ -76,8 +82,9 @@ fn an_app_gets_the_tick_and_reports_failure() {
         "(program [] ((%t i64)) -> (bool i64) (%no (const bool false)) (results %no %t))",
     )]);
     let l = lay_out(&c);
-    let app = l.app().unwrap();
-    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
+    let mut room = room();
+    let app = l.app(&mut room).unwrap();
+    let mut scratch = Box::new(Scratch::new());
     let r = app.tick(&mut Host::default(), &mut scratch, 42, 7);
     assert_eq!(r, Ok((false, 42, 0)));
 }
@@ -97,7 +104,7 @@ fn the_sample_apps_fit() {
         sample!("piano_tick"),
         sample!("keys_tick"),
     ] {
-        assert_eq!(check(&c), Ok(()));
+        assert_eq!(check_cells(&c), Ok(()));
     }
 }
 
@@ -111,8 +118,11 @@ fn a_sample_app_drives_the_hardware() {
 
 #[test]
 fn hardware_outside_the_policy_is_denied() {
-    assert_eq!(check(&sample!("rogue_pin")), Err(Error::PolicyDenied));
-    assert_eq!(check(&sample!("breathe_tick")), Err(Error::PolicyDenied));
+    assert_eq!(check_cells(&sample!("rogue_pin")), Err(Error::PolicyDenied));
+    assert_eq!(
+        check_cells(&sample!("breathe_tick")),
+        Err(Error::PolicyDenied)
+    );
     let second_led = "(program [] ((%l (cap led:1)) (%t i64)) -> ((cap led:1) bool i64)
         (%ok (const bool true)) (results %l %ok %t))";
     assert_eq!(check_source(second_led), Err(Error::PolicyDenied));
@@ -132,7 +142,7 @@ fn every_cell_is_checked() {
     let mut c = counter(1);
     c.cells.extend(sample!("rogue_pin").cells);
     c.cells.sort();
-    assert_eq!(check(&c), Err(Error::PolicyDenied));
+    assert_eq!(check_cells(&c), Err(Error::PolicyDenied));
 }
 
 #[test]
@@ -189,10 +199,10 @@ fn a_cell_claiming_another_core_hash_is_refused() {
     let mut c = counter(1);
     for i in 0..2 {
         c.cells[i].1[6] ^= 1; // the first byte of the header's core_hash
-        assert_eq!(check(&c), Err(Error::HashMismatch), "cell {i}");
+        assert_eq!(check_cells(&c), Err(Error::HashMismatch), "cell {i}");
         c.cells[i].1[6] ^= 1;
     }
-    assert_eq!(check(&c), Ok(()));
+    assert_eq!(check_cells(&c), Ok(()));
 }
 
 #[test]
@@ -201,10 +211,14 @@ fn damaged_images_are_refused_without_panicking() {
     for n in [0, 5, 40, c.cells[0].1.len() - 1] {
         let mut l = lay_out(&c);
         l.layout.spans[0].1 = n as u32;
-        assert_eq!(l.app().err(), Some(Error::BadImage), "length {n}");
+        assert_eq!(
+            l.app(&mut room()).err(),
+            Some(Error::BadImage),
+            "length {n}"
+        );
     }
     c.cells[0].1[0] = b'X';
-    assert_eq!(check(&c), Err(Error::BadImage));
+    assert_eq!(check_cells(&c), Err(Error::BadImage));
 }
 
 #[test]
@@ -214,7 +228,7 @@ fn a_layout_that_does_not_fit_is_refused() {
         let mut layout = good.layout;
         f(&mut layout);
         let m = Manifest::parse(&good.manifest).unwrap();
-        assert!(App::validate(&good.arena, &layout, &m).is_err());
+        assert!(check(&good.arena, &layout, &m).is_err());
     };
     edit(&|l| l.count = 1);
     edit(&|l| l.count = 0);
@@ -261,6 +275,53 @@ fn a_missing_callee_fails_without_panicking() {
     assert_eq!(tick_once(&c, &mut Host::default()), Err(Error::AppFailed));
 }
 
+/// Copper's cells pass a buffer, a clip rect, a box and colours, and call each other 8 deep.
+#[test]
+fn an_app_of_64_cells_with_15_arguments_runs() {
+    let args: Vec<_> = (0..15).map(|i| format!("(%a{i} i64)")).collect();
+    let pass: String = (1..15).map(|i| format!(" %a{i}")).collect();
+    let cell = |body: String| format!("(program [] ({}) -> (i64) {body})", args.join(" "));
+    // Four chains of 15 calls below the root, and three cells that the root calls itself.
+    let mut sources = vec![];
+    for c in 0..4 {
+        sources.push((
+            format!("c{c}_0"),
+            cell(format!(
+                "(%r (prim add %a0 (prim add %a14 {c}))) (results %r)"
+            )),
+        ));
+        for d in 1..15 {
+            let below = format!(
+                "(%n (prim add %a0 1)) (%r (call @c{c}_{} %n{pass})) (results %r)",
+                d - 1
+            );
+            sources.push((format!("c{c}_{d}"), cell(below)));
+        }
+    }
+    for i in 0..3 {
+        sources.push((
+            format!("x{i}"),
+            format!(
+                "(program [] ((%x i64)) -> (i64) (%r (prim add %x {})) (results %r))",
+                1000 << i
+            ),
+        ));
+    }
+    let zeros = " 0".repeat(13);
+    let mut root = String::from("(program [] ((%t i64)) -> (bool i64) (%s0 (prim add %t 0))");
+    for c in 0..4 {
+        root += &format!(" (%s{} (call @c{c}_14 %s{c}{zeros} 7))", c + 1);
+    }
+    root += " (%y0 (call @x0 %s4)) (%y1 (call @x1 %y0)) (%y2 (call @x2 %y1)) (results true %y2))";
+    sources.push(("root".into(), root));
+    let sources: Vec<_> = sources.iter().map(|(n, s)| (&**n, &**s)).collect();
+    let c = compile(&sources);
+    assert_eq!(c.cells.len(), MAX_CELLS);
+    // Each chain adds 14, 7 and its number.
+    let want = 4 * 21 + 6 + 7000;
+    assert_eq!(tick_once(&c, &mut Host::default()), Ok((true, want, 0)));
+}
+
 /// The smallest valid image, whose arguments are `args`: encoded types, one after another.
 fn image_with_args(count: u8, args: &[u8]) -> Cells {
     let mut b = b"BIRC\x01\x08".to_vec(); // version 1, FLAG_PARAM_CAPS
@@ -284,7 +345,7 @@ fn nested(depth: usize) -> Vec<u8> {
 fn check_on_a_small_stack(c: Cells) -> Result<()> {
     std::thread::Builder::new()
         .stack_size(128 * 1024)
-        .spawn(move || check(&c))
+        .spawn(move || check_cells(&c))
         .unwrap()
         .join()
         .unwrap()
@@ -297,11 +358,11 @@ fn deeply_nested_types_are_refused_before_the_vm_sees_them() {
         let at = |depth| image_with_args(count, &[prefix.clone(), nested(depth)].concat());
         // At the limit the VM accepts the image, and only the entry signature is wrong.
         assert_eq!(check_on_a_small_stack(at(32)), Err(Error::BadEntry));
-        for depth in [33, 1_000, 16_000] {
+        for depth in [33, 1_000, 4_000] {
             assert_eq!(check_on_a_small_stack(at(depth)), Err(Error::BadImage));
         }
         // Unfinished, and with a channel family that upstream only refuses on the way out.
-        let endless = [prefix.clone(), [8, 99].repeat(16_000)].concat();
+        let endless = [prefix.clone(), [8, 99].repeat(4_000)].concat();
         assert_eq!(
             check_on_a_small_stack(image_with_args(count, &endless)),
             Err(Error::BadImage)
@@ -356,7 +417,7 @@ fn receive(message: &Ty) -> Vec<u8> {
 }
 /// An app of one cell that does nothing but name types. It is no valid entry.
 fn check_types(sums: &[SumDef], code: &[Vec<u8>]) -> Result<()> {
-    check(&Cells {
+    check_cells(&Cells {
         root: [7; 32],
         cells: vec![([7; 32], image_with_sums(7, sums, (&[], &[]), &[], code))],
     })
@@ -424,7 +485,8 @@ fn the_worst_sums_under_the_limit_are_checked_quickly() {
     let deep = vec![vec![vec![nested(21)]]];
     let link = [&[35, 4, 5, 0, 0, 1, 0, 0, 0, 2, 0][..], &[0; 4]].concat(); // of a cap: linear
     for (sums, code) in [(doubling, receive(&sum_ref(6))), (deep, link)] {
-        let r = quickly("the worst case", || check_types(&sums, &vec![code; 512]));
+        let fit = ((MAX_CELL_LEN as usize - 300) / code.len()).min(512);
+        let r = quickly("the worst case", || check_types(&sums, &vec![code; fit]));
         assert_eq!(r, Err(Error::BadEntry));
     }
 }
@@ -467,7 +529,7 @@ fn sums_in_a_call_are_bounded_too() {
         };
         (0..n).map(level).collect()
     };
-    let r = quickly("the call", || check(&app(&growing(16, 4))));
+    let r = quickly("the call", || check_cells(&app(&growing(16, 4))));
     assert_eq!(r, Err(Error::BadImage));
     let r = quickly("the call", || {
         tick_once(&app(&growing(7, 2)), &mut Host::default())
@@ -494,8 +556,9 @@ fn an_app_using_sums_across_cells_runs() {
         ),
     ]);
     let l = lay_out(&c);
-    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
-    let r = l.app().unwrap();
+    let mut scratch = Box::new(Scratch::new());
+    let mut room = room();
+    let r = l.app(&mut room).unwrap();
     let r = r.tick(&mut Host::default(), &mut scratch, 42, 0);
     assert_eq!(r, Ok((true, 42, 0)));
 }
@@ -508,6 +571,6 @@ fn unfinished_sum_definitions_are_refused() {
             root: [7; 32],
             cells: vec![([7; 32], [&whole[..n], &[0xFF]].concat())],
         };
-        assert_eq!(check(&c), Err(Error::BadImage), "cut at {n}");
+        assert_eq!(check_cells(&c), Err(Error::BadImage), "cut at {n}");
     }
 }

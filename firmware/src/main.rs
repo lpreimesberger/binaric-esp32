@@ -7,12 +7,12 @@
 
 mod board;
 mod flash;
+mod room;
 mod stack;
 mod sys;
 mod ui;
 mod usb;
 
-use binaric_embed::VmScratch;
 use board::{Board, Wires};
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
@@ -27,7 +27,9 @@ use firmware_logic::tick::{End, TRIAL_TICKS};
 use firmware_logic::watchdog::{Crashes, POWER_ON, TickGuard, abnormal};
 use flash::Flash;
 use kernel_core::Error;
-use kernel_core::app::{ARENA, App, Layout};
+use kernel_core::app::{ARENA, App, Layout, Scratch};
+use room::Room;
+
 use kernel_core::button::Press;
 use kernel_core::kernel::{Config, Kernel, Ownership};
 use kernel_core::proto::{
@@ -82,7 +84,7 @@ struct Machine {
     kernel: &'static mut Kernel<Flash>,
     session: &'static mut Session,
     intake: &'static mut Intake,
-    scratch: &'static mut VmScratch<160, 1024>,
+    scratch: &'static mut Scratch,
     /// In RTC memory, so a change survives a crash right after it.
     crashes: &'static mut u8,
     reply: &'static mut [u8; MAX_PAYLOAD],
@@ -145,6 +147,15 @@ fn main() -> ! {
         log!("self-test: {e:?}");
         halt("self-test failed");
     }
+    let Some(room) = Room::new(p.PSRAM) else {
+        ui::show(
+            &mut board,
+            &mut Screen::App,
+            Screen::SelfTestFailed,
+            &device_id,
+        );
+        halt("no PSRAM");
+    };
     log!("self-test passed");
     stack::log("the self-test");
 
@@ -167,7 +178,7 @@ fn main() -> ! {
         extra_pass: false,
         device_id,
     };
-    machine.run(cells(), abnormal(reason))
+    machine.run(cells(), room, abnormal(reason))
 }
 
 /// Nothing may run, and restarting would not help.
@@ -186,7 +197,7 @@ type Memory = (
     &'static mut Kernel<Flash>,
     &'static mut Session,
     &'static mut Intake,
-    &'static mut VmScratch<160, 1024>,
+    &'static mut Scratch,
     &'static mut [u8; MAX_PAYLOAD],
     &'static mut [u8; MAX_FRAME],
 );
@@ -198,7 +209,7 @@ fn memory(chip: esp_hal::peripherals::FLASH<'static>, device_id: [u8; 8]) -> Mem
     static KERNEL: StaticCell<Kernel<Flash>> = StaticCell::new();
     static SESSION: StaticCell<Session> = StaticCell::new();
     static INTAKE: StaticCell<Intake> = StaticCell::new();
-    static SCRATCH: StaticCell<VmScratch<160, 1024>> = StaticCell::new();
+    static SCRATCH: StaticCell<Scratch> = StaticCell::new();
     static REPLY: StaticCell<[u8; MAX_PAYLOAD]> = StaticCell::new();
     static FRAME: StaticCell<[u8; MAX_FRAME]> = StaticCell::new();
     let config = Config {
@@ -209,7 +220,7 @@ fn memory(chip: esp_hal::peripherals::FLASH<'static>, device_id: [u8; 8]) -> Mem
         KERNEL.init_with(|| Kernel::new(flash::open(chip), config)),
         SESSION.init_with(Session::new),
         INTAKE.init_with(Intake::new),
-        SCRATCH.init_with(VmScratch::new),
+        SCRATCH.init_with(Scratch::new),
         REPLY.init_with(|| [0; MAX_PAYLOAD]),
         FRAME.init_with(|| [0; MAX_FRAME]),
     )
@@ -240,7 +251,7 @@ fn crashes(reason: u32) -> &'static mut u8 {
 }
 
 impl Machine {
-    fn run(mut self, cells: &'static mut [u8; ARENA], abnormal: bool) -> ! {
+    fn run(mut self, cells: &'static mut [u8; ARENA], mut room: Room, abnormal: bool) -> ! {
         let booted = self.kernel.boot(abnormal, self.crashes);
         log!(
             "boot: {booted:?}, {:?}, crashes {}",
@@ -269,7 +280,7 @@ impl Machine {
             };
             let exit = match (early, &layout) {
                 (Some(exit), _) => exit,
-                (None, Some(l)) => self.run_app(cells, l),
+                (None, Some(l)) => self.run_app(cells, &mut room, l),
                 (None, None) => self.idle(wait.take()),
             };
             self.board.quiet();
@@ -317,13 +328,11 @@ impl Machine {
         ui::show(&mut self.board, &mut self.screen, new, &self.device_id);
     }
 
-    /// One app, from tick 0 until something ends it. Not inlined, and it returns before anything
-    /// loads another app: its 34 KB `App` must not be on the stack below those checks.
+    /// One app, from tick 0 until something ends it.
     #[inline(never)]
-    fn run_app(&mut self, cells: &[u8; ARENA], layout: &Layout) -> Exit {
-        // Used where `validate` puts it: moving it would need another 34 KB.
+    fn run_app(&mut self, cells: &[u8; ARENA], room: &mut Room, layout: &Layout) -> Exit {
         let checked = match self.kernel.running() {
-            Some(m) => App::validate(cells, layout, &m),
+            Some(m) => App::validate(cells, layout, &m, room.empty()),
             None => Err(Error::AppFailed),
         };
         let app = match &checked {

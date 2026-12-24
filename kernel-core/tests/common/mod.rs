@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use kernel_core::app::{App, Layout, ARENA};
+use kernel_core::app::{App, Layout, Scratch, ARENA};
 use kernel_core::flash::*;
 use kernel_core::kernel::*;
 use kernel_core::state::BANK;
@@ -157,7 +157,7 @@ impl Flash for SimFlash {
 
 use fips204::ml_dsa_87;
 use fips204::traits::{SerDes, Signer};
-use kernel_core::manifest::{encode_body, Entry};
+use kernel_core::manifest::{encode_body, Entry, MAX_CELLS};
 use kernel_core::owners::{encode_change, encode_claim, MAX_CHANGE, MAX_CLAIM, OWNERS_CTX};
 use kernel_core::sig::{key_id, OwnerKey};
 
@@ -458,8 +458,10 @@ impl Dev {
     }
     /// The result of one tick of the app now in memory.
     pub fn answer(&self) -> Option<i64> {
-        let app = App::validate(&self.arena[..], self.layout.as_ref()?, &self.k.running()?);
-        let mut scratch = Box::new(binaric_embed::VmScratch::<160, 1024>::new());
+        let mut room = vec![None; MAX_CELLS];
+        let (layout, m) = (self.layout.as_ref()?, self.k.running()?);
+        let app = App::validate(&self.arena[..], layout, &m, &mut room);
+        let mut scratch = Box::new(Scratch::new());
         let r = app.unwrap().tick(&mut Host::default(), &mut scratch, 0, 0);
         Some(r.unwrap().2)
     }
