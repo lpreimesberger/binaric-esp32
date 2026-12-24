@@ -35,11 +35,11 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 [[package]]
 name = "binaric-embed"
 version = "0.1.0"
-source = "git+https://github.com/lpreimesberger/Binaric.git?rev=64dbcd798125df585c994158c82cf06642268d54#64dbcd798125df585c994158c82cf06642268d54"
+source = "git+https://github.com/lpreimesberger/Binaric.git?rev=25d3456951b726158fbd62f8869f3d05c01346c1#25d3456951b726158fbd62f8869f3d05c01346c1"
 
 [[package]]
 name = "binaric-kernel-fnk0104"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "binaric-embed",
  "critical-section",

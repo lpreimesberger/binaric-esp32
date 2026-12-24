@@ -5,7 +5,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54", features = ["wide-calls"] }
+binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1", features = ["wide-calls"] }
 # 1.8.8 and 1.8.9 put 64-byte-aligned values on the stack. The Xtensa compiler (seen with esp rustc
 # 1.100, LLVM 23.1.2) then reads stack arguments from the wrong place, and hashing over 1 KB panics
 # on the device. 1.8.7 has no such alignment. Before raising this, build the firmware and run
@@ -14,6 +14,6 @@ blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 mldsa87-verify = { path = "../mldsa87-verify" }
 
 [dev-dependencies]
-binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54" }
-binaric-crypto-rt = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54" }
+binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1" }
+binaric-crypto-rt = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1" }
 fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-87", "default-rng"] }

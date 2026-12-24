@@ -39,7 +39,7 @@ of app code, and any change to the main Binaric repository.
 
 The VM (`binaric-embed`), compiler (`binaric`) and signer (`binaric-crypto-rt`) come from
 `https://github.com/lpreimesberger/Binaric.git`, pinned to
-`64dbcd798125df585c994158c82cf06642268d54`, with its feature `wide-calls`: 16 call arguments, call
+`25d3456951b726158fbd62f8869f3d05c01346c1`, with its feature `wide-calls`: 16 call arguments, call
 targets and nested calls instead of 8. Drivers are copied from its `firmware/esp32s3`.
 
 ## 3. Trust chain
@@ -245,6 +245,11 @@ The root is called once per tick:
 ```
 
 - Allowed caps, each at most once: `touch:0`, `audio:0`, `led:0`, `display:0`.
+- Contracts: `touch_read`, `tone_play`, `led_write`, `fill_rect`, `draw_text` and, since v0.4.0,
+  `draw_text/2`: smooth text of 8 to 64 px. It is blended into a copy of the screen in PSRAM, and the box
+  around it is then sent to the panel. The longest text at 64 px takes 0.3 s. The time limit below is
+  checked before that and while sending, so a tick can end that much later than 2 s, which the watchdog
+  (§12) leaves room for.
 - Allowed effects: `HW` only. There are no GPIO grants, so an app cannot watch BOOT.
 - `state` starts at 0. If present in the arguments it must be in the results.
 - `ok = false` is logged, and is not a VM error.
@@ -341,7 +346,7 @@ caller up to the root. An update sends exactly that path. Shared cells off the p
 
 RAM: one 64 KiB cell buffer, one 15 KiB upload buffer, one 32 KiB state-bank buffer, the state and
 pending manifest, a 16 KiB app arena, and 32 KiB of audio ring. The parsed images of up to 64 cells
-take about 314 KB and are in PSRAM; nothing secret and nothing that must survive is there. A board
+take about 314 KB and are in PSRAM, as is a 150 KB copy of the screen; nothing secret and nothing that must survive is there. A board
 whose PSRAM does not answer shows the failed self-test and stops. The build must leave at least
 128 KiB for the stack. The cell buffer goes in the S3's reclaimed bootloader RAM (65,552 bytes, so
 16 to spare): in main RAM it would leave the stack less than that. As built, 178,016 bytes are left
