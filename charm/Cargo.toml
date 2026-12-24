@@ -1,13 +1,13 @@
 [package]
 name = "charm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 anyhow = "1"
-binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
-binaric-crypto-rt = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
+binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54" }
+binaric-crypto-rt = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 kernel-core = { path = "../kernel-core" }
 # Without its default libudev, which needs a system library; /sys gives the USB ids as well.
@@ -15,5 +15,5 @@ serialport = { version = "4", default-features = false }
 
 [dev-dependencies]
 # For kernel-core/tests/common, which the loopback test shares.
-binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "f4acac54ad641598661f8e832fc4a33cf232e1da" }
+binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "64dbcd798125df585c994158c82cf06642268d54" }
 fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-87", "default-rng"] }

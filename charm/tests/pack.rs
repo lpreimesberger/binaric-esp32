@@ -104,8 +104,8 @@ fn limits_are_checked_on_the_pc() {
             "(program [] ((%t i64)) -> (bool i64) (%s (const str \"{t}\")) (%ok (prim str_eq %s %s)) (results %ok %t))"
         )
     };
-    let e = refusal(pack_source(&text(33_000)));
-    assert!(e.contains("main") && e.contains("32704"), "{e}");
+    let e = refusal(pack_source(&text(8_200)));
+    assert!(e.contains("main") && e.contains("8128"), "{e}");
 
     // Number of cells.
     let cell = |n: usize, call: &str| {
@@ -114,16 +114,16 @@ fn limits_are_checked_on_the_pc() {
         )
     };
     let mut sources = vec![("c0".to_string(), cell(0, "(results %y)"))];
-    for i in 1..16 {
+    for i in 1..64 {
         let call = format!("(%z (call @c{} %y)) (results %z)", i - 1);
         sources.push((format!("c{i}"), cell(i, &call)));
     }
     let entry = "(program [] ((%t i64)) -> (bool i64)
-      (%ok (const bool true)) (%r (call @c15 %t)) (results %ok %r))";
+      (%ok (const bool true)) (%r (call @c63 %t)) (results %ok %r))";
     sources.push(("main".into(), entry.into()));
     let sources: Vec<_> = sources.iter().map(|(n, s)| (&**n, &**s)).collect();
     let e = refusal(pack(&bundle(&sources, &["main"]), None, &[]));
-    assert!(e.contains("17 cells"), "{e}");
+    assert!(e.contains("65 cells"), "{e}");
 }
 
 #[test]

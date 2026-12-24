@@ -103,6 +103,23 @@ hangs after it was accepted, and `slow` computes for 1.5 seconds in every tick.
 The app's root is called once per tick. Its interface is in section 8 of the
 [design](docs/superpowers/specs/2026-12-22-binaric-esp32-kernel-design.md).
 
+## Copper apps
+
+[Copper](https://github.com/lpreimesberger/binaric-copper) is a UI toolkit written in Binaric. Its cells
+run on the board unchanged. `examples/copper` is a title bar and a button that counts touches:
+
+```bash
+D=$(mktemp -d)
+git clone https://github.com/lpreimesberger/binaric-copper "$D/copper"
+for dir in "$D/copper/lib" "$D/copper/backend" examples/copper; do
+    binaric project import-dir "$dir" --store "$D/.binaric"
+done
+binaric store export copper_hello -o "$D/hello.bnr" --store "$D/.binaric"
+target/release/charm push "$D/hello.bnr"
+```
+
+An app can have 64 cells of up to 8,128 bytes each, and 65,536 bytes in all. A call can take 16 arguments.
+
 ## Change the owners
 
 ```bash
@@ -114,6 +131,8 @@ This replaces the whole set. If none of the new owners signed the running app, i
 
 ## When something goes wrong
 
+- **`charm` does not understand the board:** v0.3.0 changed the protocol. Use the `charm` from the same
+  release as the kernel.
 - **All keys lost, or you want to start again:** hold BOOT for 10 seconds, until the countdown on the
   screen ends and "Erasing..." is over. This removes the owners and the app. There is no USB command for
   it. If the kernel cannot start its screen or fails its self-test, BOOT does nothing: install the
@@ -133,7 +152,7 @@ FNK0104, 2026-12-22 and 23, over USB:
 
 | What | Result |
 |---|---|
-| Kernel image (v0.2.0) | 307,952 bytes, 9.8 % of its partition |
+| Kernel image (v0.3.0) | 313,968 bytes, 10.0 % of its partition |
 | Start screen before the app | 2.0 s, starting 0.8 s after the kernel does |
 | `charm status` | mostly under 20 ms; up to 1.5 s while `slow` runs |
 | Push of `counter`, trial included | 1.8 s unsigned, 2.0 s signed (all cells already there) |
@@ -143,14 +162,17 @@ FNK0104, 2026-12-22 and 23, over USB:
 | App that hangs on trial | rolled back after three watchdog resets, 12 s |
 | App that hangs after it was accepted | stopped after three resets, 16 s; USB and BOOT work |
 | Power cut during a signed push, 3 times | the old app ran each time, and the board stayed claimed |
+| Copper demo, first push | 50 cells, 25,480 bytes, 5.1 s |
+| Copper demo, one redraw | 111 ms; a tick without a change takes about 1 ms or less |
+| Kernel update from v0.2.0 | `counter` kept running |
 | Owner change | 1.2 s |
 | Factory reset, from the prompt to press BOOT | 12.5 s; 14.0 s while `slow` runs. The erase takes about 1.7 s of it, also on an empty board |
 | BOOT held through a watchdog reset | the kernel starts, not the download mode |
 | Stack never used, at the worst moment | 101,468 of 192,692 bytes |
 | 10 minutes of `counter` with a `STATUS` every 5 seconds | 120 of 120 answered, the slowest in 33 ms; no resets |
 
-Not tested on the board yet with this kernel: touch input, sound and the LED. The example apps only use
-the screen.
+Touch input works, tried with the Copper demo's button. Not tested on the board yet with this kernel: sound
+and the LED, which no example app uses, and a signed push of an app as large as the Copper demo.
 
 ## Development
 

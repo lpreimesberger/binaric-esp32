@@ -7,10 +7,10 @@
 #[path = "../../../mldsa87-verify/tests/cases/mod.rs"]
 mod cases;
 
-use binaric_embed::{EmbedHost, VmScratch};
+use binaric_embed::EmbedHost;
 use core::mem::MaybeUninit;
 use esp_println::println;
-use kernel_core::app::{App, Layout, ARENA};
+use kernel_core::app::{App, Layout, Scratch, ARENA};
 use kernel_core::cells::SLOT;
 use kernel_core::flash::{Flash, CELLS_BASE, SECTOR, STATE_BASE};
 use kernel_core::kernel::{AppState, Booted, Config, Kernel, Ownership};
@@ -125,15 +125,16 @@ const fn kernel() -> Kernel<RamFlash> {
     )
 }
 static mut KERNEL: Kernel<RamFlash> = kernel();
-static mut SCRATCH: MaybeUninit<VmScratch<160, 1024>> = MaybeUninit::uninit();
+static mut SCRATCH: MaybeUninit<Scratch> = MaybeUninit::uninit();
 #[esp_hal::ram(reclaimed)]
 static mut ARENA_MEM: MaybeUninit<[u8; ARENA]> = MaybeUninit::uninit();
 
-/// Not inlined, so that its 34 KB `App` is not on the stack during `commit` and `load`.
+/// Not inlined, so that its images are not on the stack during `commit` and `load`.
 #[inline(never)]
 fn run(k: &Kernel<RamFlash>, arena: &[u8; ARENA], layout: &Layout) {
-    let app = App::validate(arena, layout, &k.running().unwrap()).unwrap();
-    let scratch = unsafe { SCRATCH.write(VmScratch::new()) };
+    let mut room = [const { None }; 4];
+    let app = App::validate(arena, layout, &k.running().unwrap(), &mut room).unwrap();
+    let scratch = unsafe { SCRATCH.write(Scratch::new()) };
     let mut state = 0;
     for tick in 0..TICKS {
         let (ok, err, next) = app.tick(&mut NoHardware, scratch, tick, state).unwrap();

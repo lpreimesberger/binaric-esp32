@@ -2,8 +2,8 @@ use crate::sig::{self, OwnerKey, ALG_MLDSA87, ALG_NONE, SIG_LEN};
 use crate::{Error, Hash, Result};
 
 pub const CTX: &[u8] = b"binaric-manifest/1";
-pub const MAX_CELLS: usize = 16;
-pub const MAX_CELL_LEN: u32 = 32_704;
+pub const MAX_CELLS: usize = 64;
+pub const MAX_CELL_LEN: u32 = 8_128;
 pub const MAX_TOTAL: u32 = 65_536;
 pub const HEAD: usize = 64;
 pub const ENTRY: usize = 72;

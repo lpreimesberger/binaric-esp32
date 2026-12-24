@@ -201,8 +201,9 @@ impl Board {
         let (Some(layout), Some(m)) = (&self.d.layout, self.d.k.running()) else {
             return;
         };
-        let app = App::validate(&self.d.arena[..], layout, &m).unwrap();
-        let mut scratch = Box::new(binaric_embed::VmScratch::<160, 1024>::new());
+        let mut room = vec![None; m.count()];
+        let app = App::validate(&self.d.arena[..], layout, &m, &mut room).unwrap();
+        let mut scratch = Box::new(kernel_core::app::Scratch::new());
         let (state, good) = self.app;
         let r = app.tick(&mut Host::default(), &mut scratch, good.into(), state);
         let crashed = std::mem::take(&mut self.crash);

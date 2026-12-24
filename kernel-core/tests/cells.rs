@@ -52,7 +52,7 @@ fn full() -> (SimFlash, Vec<Vec<u8>>) {
 
 #[test]
 fn write_then_find_and_read() {
-    let blobs: Vec<_> = [1, 3, 4, 255, 256, 257, 4_032, 4_033, 32_703, 32_704]
+    let blobs: Vec<_> = [1, 3, 4, 255, 256, 257, 4_032, 4_033, 8_127, 8_128]
         .iter()
         .enumerate()
         .map(|(n, len)| blob(n as u32 + 1, *len))
@@ -84,13 +84,38 @@ fn the_slot_layout_is_as_documented() {
     assert_eq!(f.mem[slot..slot + want.len()], want);
 }
 
+/// Up to version 0.2, slots were 32 KB, and a new kernel must still find the app.
+#[test]
+fn cells_from_the_old_larger_slots_are_found() {
+    let mut f = SimFlash::new();
+    let blobs = [blob(1, 300), blob(2, 8_128), blob(3, 20_000), blob(4, 9)];
+    for (n, b) in blobs.iter().enumerate() {
+        let e = entry(1, b);
+        let head = [
+            &b"BCEL"[..],
+            &e.len.to_le_bytes(),
+            &e.blob_hash,
+            &[0; 24],
+            b,
+        ]
+        .concat();
+        let slot = n * 32 * 1024 + at(0);
+        f.mem[slot..slot + head.len()].copy_from_slice(&head);
+    }
+    for b in [&blobs[0], &blobs[1], &blobs[3]] {
+        assert!(holds(&mut f, b), "length {}", b.len());
+    }
+    // Too long for this version: not found, and not confused with something else.
+    assert_eq!(find(&mut f, &entry(1, &blobs[2])), Err(Error::Malformed));
+}
+
 /// Old, longer contents must not get in the way of a new cell.
 #[test]
 fn slots_are_reused_after_longer_cells() {
     let mut f = SimFlash::new();
-    let old = blob(1, 32_704);
+    let old = blob(1, 8_128);
     put(&mut f, &old);
-    for (n, len) in [(2, 5), (3, 4_032), (4, 4_033), (5, 32_704)] {
+    for (n, len) in [(2, 5), (3, 4_032), (4, 4_033), (5, 8_128)] {
         let b = blob(n, len);
         let e = put(&mut f, &b);
         assert_eq!(find(&mut f, &e), Ok(Some(0)));
@@ -167,11 +192,11 @@ fn writing_a_present_cell_is_free() {
 #[test]
 fn in_use_cells_survive() {
     let (mut f, blobs) = full();
-    let kept: Vec<&Vec<u8>> = (0..64).filter(|i| i % 4 != 1).map(|i| &blobs[i]).collect();
-    assert_eq!(kept.len(), 48);
+    let kept: Vec<&Vec<u8>> = (0..256).filter(|i| i % 4 != 1).map(|i| &blobs[i]).collect();
+    assert_eq!(kept.len(), 192);
     let hashes: Vec<Hash> = kept.iter().map(|b| kernel_core::hash(b)).collect();
     for n in 0..200 {
-        let b = blob(1_000 + n, 1 + n as usize * 41);
+        let b = blob(1_000 + n, 1 + n as usize * 40);
         write(&mut f, &entry(1, &b), &b, |h| hashes.contains(h)).unwrap();
         assert!(holds(&mut f, &b));
     }
@@ -187,7 +212,7 @@ fn a_full_store_is_an_error() {
     let r = write(&mut f, &entry(1, &b), &b, |_| true);
     assert_eq!((r, f.mutations), (Err(Error::Flash), 0));
     // One free slot is enough, wherever it is.
-    for i in [0, 31, 63] {
+    for i in [0, 127, 255] {
         let mut f = f.clone();
         let free = kernel_core::hash(&blobs[i]);
         write(&mut f, &entry(1, &b), &b, |h| *h != free).unwrap();
@@ -343,11 +368,11 @@ fn a_lookup_reads_only_headers_until_the_hash_matches() {
     f.largest_read = 0;
     assert_eq!(find(&mut f, &entry(1, &blob(1_000, 9))), Ok(None));
     assert_eq!(f.bytes_read, SLOTS as usize * HEAD);
-    let big = blob(1_001, 32_704);
+    let big = blob(1_001, 8_128);
     put(&mut f, &big);
     f.largest_read = 0;
     find(&mut f, &entry(1, &big)).unwrap().unwrap();
-    find(&mut f, &entry(1, &blobs[63])).unwrap().unwrap();
+    find(&mut f, &entry(1, &blobs[255])).unwrap().unwrap();
     assert!(f.largest_read <= 256);
 }
 
@@ -434,8 +459,8 @@ fn a_write_that_did_not_land_is_an_error() {
 #[test]
 fn an_erase_that_did_not_happen_is_an_error() {
     let mut full = SimFlash::new();
-    put(&mut full, &blob(1, 9_000)); // three sectors
-    for n in 0..3 {
+    put(&mut full, &blob(1, 8_000)); // two sectors
+    for n in 0..2 {
         let mut f = full.clone();
         f.power_on();
         f.drop_at = Some(n);

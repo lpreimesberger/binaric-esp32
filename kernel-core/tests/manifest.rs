@@ -65,7 +65,7 @@ fn malformed_shapes_are_refused() {
     bad(&|m| m[64..96].fill(2)); // duplicate core_hash
     bad(&|m| m[64..96].fill(3)); // out of order
     bad(&|m| m[128..132].fill(0)); // zero length
-    bad(&|m| m[128..132].copy_from_slice(&32_705u32.to_le_bytes())); // too long
+    bad(&|m| m[128..132].copy_from_slice(&8_129u32.to_le_bytes())); // too long
     bad(&|m| m[HEAD + 68] = 1); // entry reserved, first
     bad(&|m| m[HEAD + ENTRY + 71] = 1); // entry reserved, last
 }
@@ -75,19 +75,20 @@ fn total_size_is_capped() {
     let e = |n| kernel_core::manifest::Entry {
         core_hash: [n; 32],
         blob_hash: [n; 32],
-        len: 32_704,
+        len: 8_128,
     };
     let mut out = [0; 8192];
-    let two = kernel_core::manifest::encode_body(&mut out, None, BOARD, 1, &[1; 32], &[e(1), e(2)]);
-    assert!(two.is_ok());
-    let three =
-        kernel_core::manifest::encode_body(&mut out, None, BOARD, 1, &[1; 32], &[e(1), e(2), e(3)]);
-    assert_eq!(three, Err(Error::Malformed));
+    let mut encode = |n| {
+        let entries: Vec<_> = (1..=n).map(e).collect();
+        kernel_core::manifest::encode_body(&mut out, None, BOARD, 1, &[1; 32], &entries)
+    };
+    assert!(encode(8).is_ok());
+    assert_eq!(encode(9), Err(Error::Malformed));
 }
 
 /// Built by hand: `encode_body` has its own limit.
 #[test]
-fn more_than_sixteen_cells_are_refused() {
+fn more_than_64_cells_are_refused() {
     let build = |n: u8| {
         let mut m = vec![0; HEAD];
         m[..4].copy_from_slice(b"BMAN");
@@ -102,9 +103,9 @@ fn more_than_sixteen_cells_are_refused() {
         }
         m
     };
-    assert_eq!(MAX_CELLS, 16);
-    assert!(Manifest::parse(&build(16)).is_ok());
-    assert_eq!(Manifest::parse(&build(17)).err(), Some(Error::Malformed));
+    assert_eq!(MAX_CELLS, 64);
+    assert!(Manifest::parse(&build(64)).is_ok());
+    assert_eq!(Manifest::parse(&build(65)).err(), Some(Error::Malformed));
 }
 
 #[test]

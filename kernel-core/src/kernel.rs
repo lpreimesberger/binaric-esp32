@@ -1,6 +1,6 @@
 //! Who owns the device and what it runs (§6, §7). Every security decision ends here.
 
-use crate::app::{App, Layout, ARENA};
+use crate::app::{self, Layout, ARENA};
 use crate::cells;
 use crate::flash::Flash;
 use crate::manifest::{Manifest, MAX_CELLS};
@@ -44,7 +44,7 @@ pub enum Booted {
     RolledBack,
 }
 
-/// About 60 KB: keep it in a static on the device.
+/// About 70 KB: keep it in a static on the device.
 ///
 /// Until `boot` succeeds it behaves as corrupt.
 pub struct Kernel<F: Flash> {
@@ -62,7 +62,7 @@ pub struct Kernel<F: Flash> {
     healthy_since: Option<u64>,
     /// The offered manifest, and which of its cells are not in flash yet.
     pending: Blob,
-    missing: u16,
+    missing: u64,
     last_error: Option<Error>,
     buf: [u8; BANK],
 }
@@ -211,11 +211,11 @@ impl<F: Flash> Kernel<F> {
 
     /// Checks a manifest and keeps it as pending. Returns a bitmap of the cells to upload.
     /// Never writes to flash. A refused manifest changes nothing.
-    pub fn offer(&mut self, manifest: &[u8]) -> Result<u16> {
+    pub fn offer(&mut self, manifest: &[u8]) -> Result<u64> {
         self.ready()?;
         let m = Manifest::parse(manifest)?;
         admit(&self.config, &self.state, &m)?;
-        let mut missing = 0;
+        let mut missing = 0u64;
         for (i, e) in m.entries().enumerate() {
             if cells::find(&mut self.flash, &e)?.is_none() {
                 missing |= 1 << i;
@@ -559,7 +559,7 @@ fn read_app(flash: &mut impl Flash, m: &Manifest, arena: &mut [u8; ARENA]) -> Re
         at += e.len;
         rest = tail;
     }
-    App::validate(arena, &layout, m)?;
+    app::check(arena, &layout, m)?;
     Ok(layout)
 }
 

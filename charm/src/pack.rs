@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use binaric::bundle::{Bundle, BundleKeyFile, BundlePubKeyFile, TrustedPubKey, SIG_ALG_ML_DSA_87};
 use binaric::bytecode::compile_to_bytecode;
-use kernel_core::app::{App, Layout};
+use kernel_core::app::{self, Layout};
 use kernel_core::manifest::{
     self, encode_body, Entry, Manifest, MAX_CELLS, MAX_CELL_LEN, MAX_MANIFEST, MAX_TOTAL,
 };
@@ -156,7 +156,7 @@ fn validate(cells: &[(Entry, Vec<u8>)], root: &Hash) -> kernel_core::Result<()> 
         *span = (arena.len() as u32, b.len() as u32);
         arena.extend(b);
     }
-    App::validate(&arena, &layout, &Manifest::parse(&body[..n])?).map(|_| ())
+    app::check(&arena, &layout, &Manifest::parse(&body[..n])?)
 }
 
 const WRONG_ALG: &str =

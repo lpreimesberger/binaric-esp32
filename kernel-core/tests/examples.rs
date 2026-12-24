@@ -1,6 +1,6 @@
 //! The demo apps in `examples/` do what the acceptance run on the board expects of them.
 mod common;
-use binaric_embed::{EmbedHost, TextStyle, VmScratch};
+use binaric_embed::{EmbedHost, TextStyle};
 use common::*;
 use kernel_core::app::*;
 use kernel_core::manifest::{Manifest, MAX_CELLS};
@@ -58,8 +58,10 @@ fn run(c: &Cells, ticks: &[i64]) -> Vec<Ticked> {
         arena.extend(b);
     }
     let manifest = c.manifest(None, 1);
-    let app = App::validate(&arena, &layout, &Manifest::parse(&manifest).unwrap()).unwrap();
-    let mut scratch = Box::new(VmScratch::<160, 1024>::new());
+    let m = Manifest::parse(&manifest).unwrap();
+    let mut room = vec![None; MAX_CELLS];
+    let app = App::validate(&arena, &layout, &m, &mut room).unwrap();
+    let mut scratch = Box::new(Scratch::new());
     let mut one = |&t| {
         let mut s = Screen::default();
         (app.tick(&mut s, &mut scratch, t, 0), s.0)
