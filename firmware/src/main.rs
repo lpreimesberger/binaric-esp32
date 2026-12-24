@@ -138,22 +138,12 @@ fn main() -> ! {
 
     // The watchdog is running: broken BLAKE3 code does not return an error, it panics.
     if let Err(e) = kernel_core::self_test::self_test() {
-        ui::show(
-            &mut board,
-            &mut Screen::App,
-            Screen::SelfTestFailed,
-            &device_id,
-        );
+        ui::self_test_failed(&mut board);
         log!("self-test: {e:?}");
         halt("self-test failed");
     }
     let Some((room, shadow)) = Room::new(p.PSRAM) else {
-        ui::show(
-            &mut board,
-            &mut Screen::App,
-            Screen::SelfTestFailed,
-            &device_id,
-        );
+        ui::self_test_failed(&mut board);
         halt("no PSRAM");
     };
     board.set_shadow(shadow);

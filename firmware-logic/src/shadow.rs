@@ -68,6 +68,14 @@ impl Shadow {
         changed
     }
 
+    /// `fg` over one pixel, with `alpha` 0..=15. Nothing happens beside the screen.
+    pub fn blend(&mut self, x: i64, y: i64, fg: u16, alpha: u8) {
+        if alpha > 0 && (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
+            let px = &mut self.0[(y * WIDTH + x) as usize];
+            *px = blend565(u16::from_be_bytes(*px), fg, alpha).to_be_bytes();
+        }
+    }
+
     /// The pixels of `a` in row `y`.
     pub fn row(&mut self, a: Area, y: i64) -> &mut [[u8; 2]] {
         let at = y * WIDTH;

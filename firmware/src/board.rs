@@ -188,8 +188,17 @@ impl Lcd {
         style: FontStyle,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<(), Failed> {
+        self.paint(|shadow| shadow.text(x, y, text, style), stop)
+    }
+
+    /// Lets `draw` change the shadow, then sends the area that it returns.
+    fn paint(
+        &mut self,
+        draw: impl FnOnce(&mut Shadow) -> Option<Area>,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<(), Failed> {
         let shadow = self.shadow.take().ok_or(Failed)?;
-        let r = match shadow.text(x, y, text, style) {
+        let r = match draw(shadow) {
             Some(area) => self.write(area, |spi| {
                 for y in area.y0..area.y1 {
                     if stop() {
@@ -429,6 +438,15 @@ impl Board {
     }
     pub fn clear(&mut self) {
         self.fill(0, 0, LCD_W, LCD_H, 0);
+    }
+    /// Shows what `draw` paints, all at once. Needs the shadow.
+    pub fn paint(&mut self, draw: impl FnOnce(&mut Shadow)) {
+        let all = Area::clip(0, 0, LCD_W, LCD_H);
+        let draw = |shadow: &mut Shadow| {
+            draw(shadow);
+            all
+        };
+        let _ = self.lcd.paint(draw, &mut || false);
     }
     pub fn show_text(&mut self, x: i64, y: i64, text: &str, style: TextStyle) {
         let _ = self.lcd.text(x, y, text, style, &mut || false);
