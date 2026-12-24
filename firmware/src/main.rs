@@ -147,7 +147,7 @@ fn main() -> ! {
         log!("self-test: {e:?}");
         halt("self-test failed");
     }
-    let Some(room) = Room::new(p.PSRAM) else {
+    let Some((room, shadow)) = Room::new(p.PSRAM) else {
         ui::show(
             &mut board,
             &mut Screen::App,
@@ -156,6 +156,7 @@ fn main() -> ! {
         );
         halt("no PSRAM");
     };
+    board.set_shadow(shadow);
     log!("self-test passed");
     stack::log("the self-test");
 

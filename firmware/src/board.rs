@@ -1,13 +1,13 @@
-//! The board's devices, and the four contracts that apps may use. The drivers come from
+//! The board's devices, and the contracts that apps may use. The drivers come from
 //! Binaric's `firmware/esp32s3` at the revision in Cargo.toml, where they ran on this board with
-//! esp-hal 1.2. This port to esp-hal 1.3 runs on it; touch input, sound and LED are not tested yet.
+//! esp-hal 1.2. This port to esp-hal 1.3 runs on it; sound and LED are not tested yet.
 //!
 //! Freenove FNK0104: ILI9341 240x320 on SPI2 (SCK 12, MOSI 11, MISO 13, CS 10, DC 46, backlight
 //! 45); FT6336G touch at I2C 0x38 (reset 18) and ES8311 codec at 0x18 (SDA 16, SCL 15); I2S MCLK
 //! 4, BCLK 5, WS 7, DOUT 8; amplifier enable 1, active low; one WS2812 LED on 42.
 
 use crate::{log, sys};
-use binaric_embed::{EmbedHost, TEXT_MAX_BYTES, TextStyle, text_runs};
+use binaric_embed::{EmbedHost, FontStyle, TEXT_MAX_BYTES, TextStyle, text_runs};
 use esp_hal::Blocking;
 use esp_hal::dma::DmaTxStreamBuf;
 use esp_hal::dma_tx_stream_buffer;
@@ -19,6 +19,7 @@ use esp_hal::rmt::{PulseCode, Rmt, RmtConfig, TxChannel, TxConfig};
 use esp_hal::spi::Mode as SpiMode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::{Duration, Rate};
+use firmware_logic::shadow::{Area, Shadow};
 use firmware_logic::tick::{End, Tick};
 use firmware_logic::watchdog::I2C_MS;
 use static_cell::StaticCell;
@@ -90,6 +91,8 @@ struct Lcd {
     spi: Spi<'static, Blocking>,
     dc: Output<'static>,
     cs: Output<'static>,
+    /// None until the PSRAM works.
+    shadow: Option<&'static mut Shadow>,
 }
 
 impl Lcd {
@@ -128,36 +131,78 @@ impl Lcd {
         rgb565: u16,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<(), Failed> {
-        let (x0, x1) = (x.clamp(0, LCD_W), x.saturating_add(w).clamp(0, LCD_W));
-        let (y0, y1) = (y.clamp(0, LCD_H), y.saturating_add(h).clamp(0, LCD_H));
-        if x0 >= x1 || y0 >= y1 {
+        let Some(area) = Area::clip(x, y, w, h) else {
             return Ok(());
-        }
-        let span = |a: i64, b: i64| {
-            let ([ah, al], [bh, bl]) = ((a as u16).to_be_bytes(), (b as u16 - 1).to_be_bytes());
-            [ah, al, bh, bl]
         };
-        self.cmd(0x2A, &span(x0, x1))?;
-        self.cmd(0x2B, &span(y0, y1))?;
+        if let Some(shadow) = &mut self.shadow {
+            shadow.fill(area, rgb565);
+        }
         let mut line = [0u8; 480];
         for px in line.as_chunks_mut::<2>().0 {
             *px = rgb565.to_be_bytes();
         }
-        let mut left = ((x1 - x0) * (y1 - y0)) as usize * 2;
+        let mut left = ((area.x1 - area.x0) * (area.y1 - area.y0)) as usize * 2;
+        self.write(area, |spi| {
+            while left > 0 {
+                if stop() {
+                    return Err(Failed);
+                }
+                let n = left.min(line.len());
+                spi.write(&line[..n]).map_err(|_| Failed)?;
+                left -= n;
+            }
+            Ok(())
+        })
+    }
+
+    /// Lets `pixels` send the pixels of `area`, row by row.
+    fn write(
+        &mut self,
+        area: Area,
+        pixels: impl FnOnce(&mut Spi<'static, Blocking>) -> Result<(), Failed>,
+    ) -> Result<(), Failed> {
+        let span = |a: i64, b: i64| {
+            let ([ah, al], [bh, bl]) = ((a as u16).to_be_bytes(), (b as u16 - 1).to_be_bytes());
+            [ah, al, bh, bl]
+        };
+        self.cmd(0x2A, &span(area.x0, area.x1))?;
+        self.cmd(0x2B, &span(area.y0, area.y1))?;
         self.cs.set_low();
         self.dc.set_low();
         let mut r = self.spi.write(&[0x2C]).map_err(|_| Failed); // memory write
         self.dc.set_high();
-        while r.is_ok() && left > 0 {
-            if stop() {
-                r = Err(Failed);
-                break;
-            }
-            let n = left.min(line.len());
-            r = self.spi.write(&line[..n]).map_err(|_| Failed);
-            left -= n;
+        if r.is_ok() {
+            r = pixels(&mut self.spi);
         }
         self.cs.set_high();
+        r
+    }
+
+    /// Smooth text: blends it into the shadow, then sends the box around it. One write for each
+    /// of its many short spans would be slower.
+    fn text_px(
+        &mut self,
+        x: i64,
+        y: i64,
+        text: &str,
+        style: FontStyle,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<(), Failed> {
+        let shadow = self.shadow.take().ok_or(Failed)?;
+        let r = match shadow.text(x, y, text, style) {
+            Some(area) => self.write(area, |spi| {
+                for y in area.y0..area.y1 {
+                    if stop() {
+                        return Err(Failed);
+                    }
+                    let row = shadow.row(area, y).as_flattened();
+                    spi.write(row).map_err(|_| Failed)?;
+                }
+                Ok(())
+            }),
+            None => Ok(()),
+        };
+        self.shadow = Some(shadow);
         r
     }
 
@@ -294,6 +339,7 @@ impl Board {
             spi: spi.with_sck(w.sck).with_mosi(w.mosi).with_miso(w.miso),
             dc: Output::new(w.lcd_dc, Level::High, OutputConfig::default()),
             cs: Output::new(w.lcd_cs, Level::High, OutputConfig::default()),
+            shadow: None,
         };
         lcd.init().ok()?;
         lcd.fill((0, 0, LCD_W, LCD_H), 0, &mut || false).ok()?;
@@ -364,6 +410,12 @@ impl Board {
         }
     }
 
+    /// Needed for smooth text. Clears the screen, so that both are the same.
+    pub fn set_shadow(&mut self, shadow: &'static mut Shadow) {
+        self.lcd.shadow = Some(shadow);
+        self.clear();
+    }
+
     pub fn begin_tick(&mut self, now_ms: u64) {
         self.tick = Tick::begin(now_ms);
     }
@@ -396,7 +448,7 @@ fn done(r: Result<(), Failed>) -> (bool, i64) {
     }
 }
 
-/// The four contracts of the policy (`kernel_core::app::GRANTS`). All others keep the VM's
+/// The contracts of the policy (`kernel_core::app::GRANTS`). All others keep the VM's
 /// defaults, which refuse with ENOSYS or do nothing. The policy keeps apps away from them anyway.
 impl EmbedHost for Board {
     fn stdout_write(&mut self, _: &str) {}
@@ -454,6 +506,27 @@ impl EmbedHost for Board {
             return (false, EIO);
         }
         done(lcd.text(x, y, text, style, &mut || over(tick)))
+    }
+
+    fn draw_text_px(
+        &mut self,
+        display: u16,
+        x: i64,
+        y: i64,
+        text: &str,
+        style: FontStyle,
+    ) -> (bool, i64) {
+        if display != 0 {
+            return (false, ENXIO);
+        }
+        if !style.is_valid() || text.len() > TEXT_MAX_BYTES {
+            return (false, EINVAL);
+        }
+        let Self { lcd, tick, .. } = self;
+        if over(tick) {
+            return (false, EIO);
+        }
+        done(lcd.text_px(x, y, text, style, &mut || over(tick)))
     }
 
     fn touch_read(&mut self, panel: u16) -> (bool, i64, i64, i64, i64) {
