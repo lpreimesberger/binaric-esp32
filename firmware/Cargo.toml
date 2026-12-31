@@ -13,6 +13,10 @@ publish = false
 name = "kernel"
 path = "src/main.rs"
 
+[features]
+# The board: the Freenove FNK0104, or with this the Waveshare ESP32-S3-RLCD-4.2.
+rlcd42 = ["firmware-logic/rlcd42"]
+
 [dependencies]
 binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1" }
 critical-section = "1.2"

@@ -1,10 +1,12 @@
-//! The Binaric kernel for the Freenove FNK0104. Every security decision is made in `kernel-core`;
+//! The Binaric kernel for the Freenove FNK0104, and with the feature `rlcd42` for the Waveshare
+//! ESP32-S3-RLCD-4.2. Every security decision is made in `kernel-core`;
 //! this connects it to the board and runs the app.
 
 #![no_std]
 #![no_main]
 #![deny(clippy::mem_forget, clippy::undocumented_unsafe_blocks)]
 
+#[cfg_attr(feature = "rlcd42", path = "rlcd42.rs")]
 mod board;
 mod flash;
 mod room;
@@ -13,7 +15,7 @@ mod sys;
 mod ui;
 mod usb;
 
-use board::{Board, Wires};
+use board::Board;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 use esp_hal::clock::CpuClock;
@@ -21,6 +23,7 @@ use esp_hal::efuse;
 use esp_hal::gpio::{Input, InputConfig, Pull};
 use esp_hal::rtc_cntl::{Rtc, reset_reason};
 use esp_hal::system::Cpu;
+use firmware_logic::BOARD_ID;
 use firmware_logic::boot::COUNTDOWN_MS;
 use firmware_logic::port::{Intake, Taken};
 use firmware_logic::tick::{End, TRIAL_TICKS};
@@ -40,7 +43,12 @@ use ui::Screen;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-const BOARD_ID: [u8; 8] = *b"fnk0104\0";
+/// tools/install.sh looks for this in the kernel.
+const FOR_BOARD: &str = if cfg!(feature = "rlcd42") {
+    "for the board rlcd42"
+} else {
+    "for the board fnk0104"
+};
 /// Before a failed app starts again.
 const RESTART_MS: u64 = 1_000;
 /// How long the start screen is shown before the app starts.
@@ -107,29 +115,8 @@ fn main() -> ! {
         env!("CARGO_PKG_VERSION"),
         env!("KERNEL_GIT")
     );
-    let board = Board::new(Wires {
-        spi2: p.SPI2,
-        i2c0: p.I2C0,
-        i2s0: p.I2S0,
-        dma0: p.DMA_CH0,
-        rmt: p.RMT,
-        rmt_channel: p.RMT_CH0,
-        amp: p.GPIO1,
-        mclk: p.GPIO4,
-        bclk: p.GPIO5,
-        ws: p.GPIO7,
-        dout: p.GPIO8,
-        lcd_cs: p.GPIO10,
-        mosi: p.GPIO11,
-        sck: p.GPIO12,
-        miso: p.GPIO13,
-        scl: p.GPIO15,
-        sda: p.GPIO16,
-        touch_reset: p.GPIO18,
-        led: p.GPIO42,
-        backlight: p.GPIO45,
-        lcd_dc: p.GPIO46,
-    });
+    log!("{FOR_BOARD}");
+    let board = Board::new(board::wires!(p));
     let Some(mut board) = board else {
         halt("no display");
     };

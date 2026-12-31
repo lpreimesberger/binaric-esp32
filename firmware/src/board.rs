@@ -84,6 +84,36 @@ pub struct Wires {
     pub lcd_dc: p::GPIO46<'static>,
 }
 
+/// The board's `Wires` out of all peripherals.
+macro_rules! wires {
+    ($p:ident) => {
+        crate::board::Wires {
+            spi2: $p.SPI2,
+            i2c0: $p.I2C0,
+            i2s0: $p.I2S0,
+            dma0: $p.DMA_CH0,
+            rmt: $p.RMT,
+            rmt_channel: $p.RMT_CH0,
+            amp: $p.GPIO1,
+            mclk: $p.GPIO4,
+            bclk: $p.GPIO5,
+            ws: $p.GPIO7,
+            dout: $p.GPIO8,
+            lcd_cs: $p.GPIO10,
+            mosi: $p.GPIO11,
+            sck: $p.GPIO12,
+            miso: $p.GPIO13,
+            scl: $p.GPIO15,
+            sda: $p.GPIO16,
+            touch_reset: $p.GPIO18,
+            led: $p.GPIO42,
+            backlight: $p.GPIO45,
+            lcd_dc: $p.GPIO46,
+        }
+    };
+}
+pub(crate) use wires;
+
 /// Why a device did not do its work: it failed, or the tick's time was up.
 struct Failed;
 

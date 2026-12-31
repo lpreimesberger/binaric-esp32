@@ -5,6 +5,10 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The parts of the firmware that need no hardware, so that they can be tested on the PC"
 
+[features]
+# The Waveshare ESP32-S3-RLCD-4.2 instead of the Freenove FNK0104.
+rlcd42 = []
+
 [dependencies]
 binaric-embed = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1" }
 kernel-core = { path = "../kernel-core" }

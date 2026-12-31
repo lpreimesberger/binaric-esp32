@@ -93,6 +93,16 @@ fn version_2_changes_only_the_path_to_the_theme() {
 }
 
 #[test]
+fn the_black_and_white_board_counts() {
+    let hello = app!("rlcd42": "rlcd_frame", "rlcd_digit", "rlcd_number", "rlcd_hello");
+    let r = run(&hello, &[1, 80, 10]);
+    assert!(r.iter().all(|(r, _)| *r == Ok((true, 0, 0))), "{r:?}");
+    // An 8 has seven bars, a 0 six and a 1 two. The first fill clears the old number.
+    let fills: Vec<_> = r.iter().map(|(_, d)| d.len()).collect();
+    assert_eq!(fills, [0, 1 + 3 * 6 + 7, 1 + 3 * 6 + 2]);
+}
+
+#[test]
 fn the_trap_fails_on_its_first_tick() {
     let r = run(&app!("trap": "trap"), &[0]);
     assert!(r[0].0.is_err());

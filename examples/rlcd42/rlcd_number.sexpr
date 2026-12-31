@@ -1,0 +1,10 @@
+; The last four digits of %n.
+(program [hw] ((%d (cap display:0)) (%n i64)) -> ((cap display:0) bool i64)
+  ((%dn %left %x %ok %err)
+    (theta ((%c (cap display:0) %d) (%v i64 %n) (%x i64 290) (%ok bool true) (%err i64 0))
+      ((%q1 %q) (prim div_u %v 10))
+      ((%q2 %r) (prim rem_u %v 10))
+      ((%c2 %k %e) (call @rlcd_digit %c %x %r))
+      (%x2 (prim sub %x 80))
+      (results (prim lt 0 %x2) %c2 %q %x2 (prim and %ok %k) (select %k %err %e))))
+  (results %dn %ok %err))

@@ -13,8 +13,14 @@ The kernel stays put and the apps change. An app is a set of cells named by thei
 update sends only the cells that the board does not have yet. A new app starts on trial: if it
 fails or hangs, the board goes back to the one before.
 
-Supported board: Freenove FNK0104 (ESP32-S3, 16 MB flash, 240x320 screen). Updates go over USB.
-Version 1 has no Wi-Fi.
+Supported boards, both with an ESP32-S3 and 16 MB flash:
+
+| Board | Name for `--board` | Apps can use |
+|---|---|---|
+| Freenove FNK0104 | `fnk0104`, the default | 240x320 colour screen, touch, LED, sound |
+| Waveshare ESP32-S3-RLCD-4.2 | `rlcd42` | 400x300 black and white screen |
+
+Updates go over USB. Version 1 has no Wi-Fi.
 
 ## What it protects against, and what it does not
 
@@ -62,6 +68,27 @@ Nothing is installed without a verified backup. To get the factory firmware back
 ```bash
 espflash write-bin 0x0 backups/fnk0104-factory.bin
 ```
+
+## The Waveshare ESP32-S3-RLCD-4.2
+
+It is new here: releases contain only the kernel for the FNK0104, so build this one yourself. `install.sh` and
+`charm push` need the board's name.
+
+```bash
+(cd firmware && cargo build --release --features rlcd42 --target-dir target/rlcd42)
+tools/install.sh --board rlcd42 --backup
+tools/install.sh --board rlcd42
+D=$(mktemp -d)
+binaric project import-dir examples/rlcd42 --store "$D/.binaric"
+binaric store export rlcd_hello -o "$D/hello.bnr" --store "$D/.binaric"
+target/release/charm push --board rlcd42 "$D/hello.bnr"
+```
+
+The factory firmware of the board tried here left USB 10 seconds after power-on. Plug the board in and start
+the backup within that time. After the backup it runs again, so do the same for the installation.
+
+The screen shows shades as patterns of black and white dots, and everything that a tick draws appears at once.
+Touch, LED and sound return errno 6. Claiming needs the BOOT button, which is not tested on this board yet.
 
 ## The start screen
 
@@ -175,6 +202,11 @@ FNK0104, 2026-12-22 and 23, over USB:
 | BOOT held through a watchdog reset | the kernel starts, not the download mode |
 | Stack never used, at the worst moment | 101,468 of 192,692 bytes |
 | 10 minutes of `counter` with a `STATUS` every 5 seconds | 120 of 120 answered, the slowest in 33 ms; no resets |
+
+On the ESP32-S3-RLCD-4.2, 2026-12-31, unsigned: the kernel image has 424,608 bytes, the first push of `rlcd_hello`
+took 1.8 s, an update with 2 of its 4 cells 1.7 s, and an app that hangs was rolled back after 11 s. An app signed
+for the other board is refused, and the app comes back after a restart. Claiming and signed pushes are not tested
+on it.
 
 Touch input works, tried with the Copper demo's button. Not tested on the board yet with this kernel: sound
 and the LED, which no example app uses, and a signed push of an app as large as the Copper demo.
