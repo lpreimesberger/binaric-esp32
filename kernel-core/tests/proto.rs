@@ -271,6 +271,17 @@ fn a_hopeless_commit_never_reaches_the_run_loop() {
 }
 
 #[test]
+fn a_commit_may_ask_to_keep_the_state() {
+    let mut r = Rig::on(Dev::running(1, 20));
+    r.upload(MANIFEST, &counter(1).manifest(Some(alice()), 21));
+    for wrong in [&[0][..], &[2], &[1, 1]] {
+        assert_eq!(r.ask(COMMIT, wrong), no(Error::BadRequest));
+    }
+    assert_eq!(r.ask(COMMIT, KEEP_STATE), SILENT);
+    assert_eq!(r.action, Action::Commit);
+}
+
+#[test]
 fn a_refused_manifest_keeps_the_pending_one() {
     let mut r = Rig::on(Dev::running(1, 20));
     r.upload(MANIFEST, &counter(1).manifest(Some(alice()), 21));

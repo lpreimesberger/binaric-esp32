@@ -4,7 +4,9 @@ use crate::output::Clean;
 use anyhow::{anyhow, bail, Context, Result};
 use kernel_core::proto::{encode_frame, find_frame, MAX_FRAME, REPLY};
 use serialport::{ClearBuffer, SerialPort, SerialPortInfo, SerialPortType};
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Sends one request and returns the payload of its reply.
@@ -34,6 +36,8 @@ pub struct Link<S> {
     buf: Vec<u8>,
     /// Where the device's log text goes.
     log: Option<Clean<Box<dyn Write>>>,
+    /// Held from a request to its reply, so that `charm push` works beside `charm screen --live`.
+    turn: Option<File>,
 }
 
 impl<S: Read + Write> Link<S> {
@@ -45,6 +49,7 @@ impl<S: Read + Write> Link<S> {
             id: std::process::id() as u8,
             buf: vec![],
             log: log.map(Clean::new),
+            turn: None,
         }
     }
 
@@ -103,6 +108,19 @@ fn waiting(e: &std::io::Error) -> bool {
 
 impl<S: Read + Write> Transport for Link<S> {
     fn request(&mut self, kind: u8, payload: &[u8]) -> Result<Vec<u8>> {
+        if let Some(turn) = &self.turn {
+            turn.lock().context("cannot wait for the other charm")?;
+        }
+        let r = self.exchange(kind, payload);
+        if let Some(turn) = &self.turn {
+            let _ = turn.unlock();
+        }
+        r
+    }
+}
+
+impl<S: Read + Write> Link<S> {
+    fn exchange(&mut self, kind: u8, payload: &[u8]) -> Result<Vec<u8>> {
         self.id = self.id.wrapping_add(1);
         let mut frame = [0; MAX_FRAME];
         let n = encode_frame(&mut frame, kind, self.id, payload)
@@ -180,6 +198,21 @@ fn hold_lines(mut set: impl FnMut(Line, bool)) {
     set(Line::Rts, true);
 }
 
+/// The file whose lock says which `charm` may talk to the board on port `name`.
+fn turn(name: &str) -> Result<File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let path = dir.join(format!("charm{name}.lock"));
+    File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))
+}
+
 pub fn open(port: Option<&str>, verbose: bool) -> Result<Link<Box<dyn SerialPort>>> {
     let ports = if port.is_none() {
         serialport::available_ports().context("cannot list the serial ports")?
@@ -187,10 +220,14 @@ pub fn open(port: Option<&str>, verbose: bool) -> Result<Link<Box<dyn SerialPort
         vec![]
     };
     let name = choose(port, &ports)?;
+    // Before opening: that throws away what has arrived, perhaps a reply to another charm.
+    let turn = turn(&name)?;
+    turn.lock().context("cannot wait for the other charm")?;
     // The speed means nothing over USB, but 0 would make Linux turn DTR off. `dtr_on_open` stays
     // unset: `hold_lines` is the only place that touches the lines.
     let mut port = serialport::new(&name, 115_200)
         .timeout(Duration::from_millis(50))
+        .exclusive(false) // `turn` keeps two of us apart, and espflash still stays out
         .open()
         .with_context(|| format!("cannot open {name}"))?;
     hold_lines(|line, on| {
@@ -201,8 +238,11 @@ pub fn open(port: Option<&str>, verbose: bool) -> Result<Link<Box<dyn SerialPort
         };
     });
     let _ = port.clear(ClearBuffer::Input); // old log text
+    let _ = turn.unlock();
     let log = verbose.then(|| Box::new(std::io::stderr()) as Box<dyn Write>);
-    Ok(Link::new(port, REPLY_TIMEOUT, log))
+    let mut link = Link::new(port, REPLY_TIMEOUT, log);
+    link.turn = Some(turn);
+    Ok(link)
 }
 
 #[cfg(test)]

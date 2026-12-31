@@ -25,7 +25,9 @@ use esp_hal::rtc_cntl::{Rtc, reset_reason};
 use esp_hal::system::Cpu;
 use firmware_logic::BOARD_ID;
 use firmware_logic::boot::COUNTDOWN_MS;
+use firmware_logic::carry::Carry;
 use firmware_logic::port::{Intake, Taken};
+use firmware_logic::strip::{Strip, Verdict};
 use firmware_logic::tick::{End, TRIAL_TICKS};
 use firmware_logic::watchdog::{Crashes, POWER_ON, TickGuard, abnormal};
 use flash::Flash;
@@ -34,9 +36,9 @@ use kernel_core::app::{ARENA, App, Layout, Scratch};
 use room::Room;
 
 use kernel_core::button::Press;
-use kernel_core::kernel::{Config, Kernel, Ownership};
+use kernel_core::kernel::{AppState, Booted, Config, Kernel, Ownership};
 use kernel_core::proto::{
-    Action, COMMIT, END, MAX_FRAME, MAX_PAYLOAD, REPLY, Session, result_code,
+    Action, COMMIT, END, KEEP_STATE, MAX_FRAME, MAX_PAYLOAD, REPLY, SCREEN, Session, result_code,
 };
 use static_cell::StaticCell;
 use ui::Screen;
@@ -63,6 +65,10 @@ static mut CELLS: MaybeUninit<[u8; ARENA]> = MaybeUninit::uninit();
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut CRASHES: [u32; 2] = [0; 2];
 
+/// As above.
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut CARRY: [u32; 4] = [0; 4];
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     board::mute_after_panic();
@@ -81,8 +87,8 @@ enum Exit {
     /// BOOT was pressed for the claim on the screen.
     Accept,
     FactoryReset,
-    /// `COMMIT` with this id waits for its reply.
-    Commit(u8),
+    /// `COMMIT` with this id waits for its reply. True: the new app gets the state.
+    Commit(u8, bool),
     /// A VM error, or a tick took too long.
     Failed,
 }
@@ -95,6 +101,10 @@ struct Machine {
     scratch: &'static mut Scratch,
     /// In RTC memory, so a change survives a crash right after it.
     crashes: &'static mut u8,
+    /// In RTC memory too. What the next app starts with.
+    carry: &'static mut Carry,
+    /// The state of the app after its last good tick.
+    state: i64,
     reply: &'static mut [u8; MAX_PAYLOAD],
     frame: &'static mut [u8; MAX_FRAME],
     screen: Screen,
@@ -150,6 +160,8 @@ fn main() -> ! {
         intake,
         scratch,
         crashes: crashes(reason),
+        carry: carry(),
+        state: 0,
         reply,
         frame,
         screen: Screen::App,
@@ -228,6 +240,16 @@ fn crashes(reason: u32) -> &'static mut u8 {
     c.start(reason)
 }
 
+/// Call once.
+fn carry() -> &'static mut Carry {
+    const _: () = assert!(
+        size_of::<Carry>() == size_of::<[u32; 4]>()
+            && align_of::<Carry>() == align_of::<[u32; 4]>()
+    );
+    // SAFETY: as in `crashes`.
+    unsafe { &mut *addr_of_mut!(CARRY).cast::<Carry>() }
+}
+
 impl Machine {
     fn run(mut self, cells: &'static mut [u8; ARENA], mut room: Room, abnormal: bool) -> ! {
         let booted = self.kernel.boot(abnormal, self.crashes);
@@ -237,6 +259,8 @@ impl Machine {
             self.crashes
         );
         stack::log("boot");
+        self.state = self.carry.state();
+        let mut hung = abnormal && booted == Ok(Booted::Normal);
         // What a commit has loaded already, and how long a failed app has to wait.
         let mut loaded: Option<Layout> = None;
         let mut wait: Option<u64> = None;
@@ -248,6 +272,11 @@ impl Machine {
                 None => loaded.take().or_else(|| {
                     let l = self.kernel.load(cells, self.crashes);
                     stack::log("load");
+                    // Perhaps because of the state it was given.
+                    if hung && self.kernel.app_state() == AppState::Confirmed {
+                        self.carry.forget();
+                    }
+                    hung = false;
                     l
                 }),
             };
@@ -266,7 +295,12 @@ impl Machine {
                 Exit::Reload => {}
                 Exit::Accept => self.accept(),
                 Exit::FactoryReset => self.factory_reset(),
-                Exit::Commit(id) => {
+                Exit::Commit(id, keep_state) => {
+                    if keep_state {
+                        self.carry.keep(self.state);
+                    } else {
+                        self.carry.forget();
+                    }
                     let r = self.kernel.commit(cells, self.crashes);
                     stack::log("commit");
                     let code = result_code(r.map(|_| ()));
@@ -278,6 +312,7 @@ impl Machine {
                     let r = self.kernel.app_failed(self.crashes);
                     log!("app failed, rolled back: {r:?}");
                     if r != Ok(true) {
+                        self.carry.forget();
                         wait = Some(sys::now_ms() + RESTART_MS);
                     }
                 }
@@ -291,6 +326,7 @@ impl Machine {
             return; // it ended while the button came up
         };
         let r = self.kernel.accept_claim(claim, self.crashes);
+        self.carry.forget();
         self.session.finish_claim(r.is_ok(), sys::now_ms());
         log!("claim: {r:?}");
     }
@@ -298,6 +334,7 @@ impl Machine {
     fn factory_reset(&mut self) {
         self.show(Screen::Resetting);
         let r = self.kernel.factory_reset(self.crashes);
+        self.carry.forget();
         self.session.reset(sys::now_ms()); // even if it failed
         log!("factory reset: {r:?}");
     }
@@ -323,8 +360,10 @@ impl Machine {
         };
         log!("app: started, {:?}", self.kernel.app_state());
         self.show(Screen::App);
+        self.show_strip();
         self.board.clear();
-        let (mut tick, mut state, mut good, mut next) = (0i64, 0i64, 0u32, 0u64);
+        self.state = self.carry.state();
+        let (mut tick, mut good, mut next) = (0i64, 0u32, 0u64);
         let mut last_err = None;
         loop {
             match self.pass() {
@@ -337,7 +376,7 @@ impl Machine {
             let r = {
                 let _short = TickGuard::new(sys::Hardware);
                 self.board.begin_tick(sys::now_ms());
-                app.tick(&mut self.board, self.scratch, tick, state)
+                app.tick(&mut self.board, self.scratch, tick, self.state)
             };
             let now = sys::sample();
             if sys::reset_wanted() {
@@ -358,19 +397,37 @@ impl Machine {
                 log!("tick {tick}: not ok, errno {err}");
             }
             last_err = failure;
-            (tick, state) = (tick.wrapping_add(1), new_state);
+            (tick, self.state) = (tick.wrapping_add(1), new_state);
             self.kernel.healthy(now, self.crashes);
             good = good.wrapping_add(1);
             // Again every 100 ticks, in case the flash fails. Does nothing once it is confirmed.
-            if good.is_multiple_of(TRIAL_TICKS)
-                && let Err(e) = self.kernel.confirm()
-            {
-                log!("confirm: {e:?}");
-                if self.kernel.ready().is_err() {
-                    return Exit::Reload; // which now runs nothing
+            if good.is_multiple_of(TRIAL_TICKS) {
+                if let Err(e) = self.kernel.confirm() {
+                    log!("confirm: {e:?}");
+                    if self.kernel.ready().is_err() {
+                        return Exit::Reload; // which now runs nothing
+                    }
                 }
+                self.carry.forget(); // from here on, a restart begins from 0
+                self.show_strip();
             }
         }
+    }
+
+    fn show_strip(&mut self) {
+        let Some((app, (changed, _))) = self.kernel.running().zip(self.kernel.changed()) else {
+            return;
+        };
+        self.board.set_strip(Strip {
+            root: app.root(),
+            cells: app.count(),
+            changed,
+            verdict: match (self.kernel.app_state(), self.kernel.last_error()) {
+                (AppState::Trial, _) => Verdict::Trial,
+                (_, Some(Error::AppFailed)) => Verdict::RolledBack,
+                _ => Verdict::Confirmed,
+            },
+        });
     }
 
     /// Before the first app. None: the time is up.
@@ -462,6 +519,11 @@ impl Machine {
     }
 
     fn request(&mut self, kind: u8, id: u8) -> Result<(), Exit> {
+        if kind == SCREEN {
+            let len = self.board.screen(self.intake.payload(), self.reply);
+            usb::reply(self.frame, REPLY | kind, id, &self.reply[..len]);
+            return Ok(());
+        }
         let now = sys::now_ms();
         let (len, action) = self.session.handle(
             self.kernel,
@@ -472,7 +534,7 @@ impl Machine {
             self.reply,
         );
         if action == Action::Commit {
-            return Err(Exit::Commit(id));
+            return Err(Exit::Commit(id, self.intake.payload() == KEEP_STATE));
         }
         usb::reply(self.frame, REPLY | kind, id, &self.reply[..len]);
         if kind == END {

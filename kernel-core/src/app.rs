@@ -15,13 +15,16 @@ pub const GRANTS: HwGrants = HwGrants {
     audio: 1,
     led: 1,
     display: 1,
+    // The host decides which devices on the bus an app reaches.
+    i2c: 1,
     ..HwGrants::NONE
 };
-const CAPS: [ResourceId; 4] = [
+const CAPS: [ResourceId; 5] = [
     ResourceId::Touch(0),
     ResourceId::Audio(0),
     ResourceId::Led(0),
     ResourceId::Display(0),
+    ResourceId::I2c(0),
 ];
 /// What apps run in: registers for one chain of calls, and bytes for strings and buffers.
 pub type Scratch = VmScratch<384, 16_384>;

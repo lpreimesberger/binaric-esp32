@@ -1,0 +1,7 @@
+; Fetches a reading and shows it.
+(program [hw] ((%d (cap display:0)) (%i (cap i2c:0)) (%n i64)) -> ((cap display:0) (cap i2c:0))
+  ((%i1 %ok %raw %err) (periph i2c_xfer 0 %i 112 #x"" 6))
+  (%d1 (call @st_count %d %n))
+  (%d2 (call @st_temperature %d1 %raw))
+  (%d3 (call @st_humidity %d2 %raw))
+  (results %d3 %i1))

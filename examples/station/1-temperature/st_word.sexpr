@@ -1,0 +1,5 @@
+; The 16 bits at %at, high byte first. 0 without a reading.
+(program [] ((%raw bytes) (%at i64)) -> (i64)
+  ((%k1 %hi) (prim bytes_at %raw %at))
+  ((%k2 %lo) (prim bytes_at %raw (prim add %at 1)))
+  (results (prim add (prim mul %hi 256) %lo)))

@@ -1,0 +1,6 @@
+; Two digits, from one byte of the clock.
+(program [] ((%raw bytes) (%at i64) (%mask i64)) -> (str)
+  ((%k %b) (prim bytes_at %raw %at))
+  (%v (prim bitand %b %mask))
+  (%tens (prim i64_to_str (prim shr_u %v 4)))
+  (results (prim str_concat %tens (prim i64_to_str (prim bitand %v 15)))))

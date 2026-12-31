@@ -1,0 +1,5 @@
+; White paper and the title.
+(program [hw] ((%d (cap display:0))) -> ((cap display:0))
+  ((%d1 %k1 %e1) (periph fill_rect 0 %d 0 0 400 276 65535))
+  ((%d2 %k2 %e2) (periph draw_text/2 0 %d1 16 10 "Binaric station" 1 18 0 -1))
+  (results %d2))

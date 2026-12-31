@@ -31,7 +31,7 @@ pub enum Screen {
 }
 
 /// One line of text, cut off after 40 characters.
-struct Text {
+pub(crate) struct Text {
     buf: [u8; 40],
     len: usize,
 }
@@ -46,14 +46,22 @@ impl Write for Text {
     }
 }
 
+impl Text {
+    pub(crate) fn new(args: core::fmt::Arguments) -> Self {
+        let mut t = Self {
+            buf: [0; 40],
+            len: 0,
+        };
+        let _ = t.write_fmt(args);
+        t
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("?")
+    }
+}
+
 fn text(s: &mut Shadow, y: i64, size_px: i64, colour: Rgb, args: core::fmt::Arguments) {
-    let mut t = Text {
-        buf: [0; 40],
-        len: 0,
-    };
-    let _ = t.write_fmt(args);
-    let line = core::str::from_utf8(&t.buf[..t.len]).unwrap_or("?");
-    splash::text(s, y, size_px, colour, line);
+    splash::text(s, y, size_px, colour, Text::new(args).as_str());
 }
 
 /// Covers the whole screen, except for `App`, which leaves it alone. `build`: version and git

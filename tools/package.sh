@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Packs the built kernel and charm into dist/ for a release. Build both before:
-#   cargo build --release -p charm; (cd firmware && cargo build --release)
+# Packs the kernels for both boards and charm into dist/ for a release. Build them before:
+#   cargo build --release -p charm; cd firmware; cargo build --release
+#   cargo build --release --features rlcd42 --target-dir target/rlcd42
 #
 # The files keep their places, so tools/install.sh works in the unpacked directory as it is.
 set -euo pipefail
@@ -15,11 +16,12 @@ VERSION=$(version firmware)
     exit 1
 }
 
-NAME=binaric-esp32-$VERSION-fnk0104-x86_64-linux
+NAME=binaric-esp32-$VERSION-x86_64-linux
 FILES=(
     README.md LICENSE-APACHE LICENSE-MIT THIRD-PARTY-NOTICES
     tools/install.sh firmware/partitions.csv
     firmware/target/xtensa-esp32s3-none-elf/release/kernel
+    firmware/target/rlcd42/xtensa-esp32s3-none-elf/release/kernel
     target/release/charm
 )
 mkdir -p dist

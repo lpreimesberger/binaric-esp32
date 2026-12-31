@@ -11,6 +11,10 @@ pub const CELL: u8 = 2;
 pub const CLAIM: u8 = 3;
 pub const OWNERS: u8 = 4;
 
+/// The payload of a `COMMIT` that hands the state of the running app to the new one. Otherwise
+/// `COMMIT` has none.
+pub const KEEP_STATE: &[u8] = &[1];
+
 /// Most bytes one `DATA` carries.
 pub const MAX_DATA: usize = 1024;
 const MAX_UPLOAD: usize = MAX_CHANGE; // the longest kind, see `limit`
@@ -248,7 +252,7 @@ impl Session {
                 Some(u) if u.got == u.total => self.finish(k, crashes, &u, now_ms),
                 _ => refuse(Error::BadRequest),
             },
-            COMMIT if payload.is_empty() => match self.lacking {
+            COMMIT if payload.is_empty() || payload == KEEP_STATE => match self.lacking {
                 None => refuse(Error::NothingPending),
                 Some(0) => {
                     self.lacking = None; // the kernel drops it, whatever comes of it

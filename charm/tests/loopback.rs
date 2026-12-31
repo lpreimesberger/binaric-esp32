@@ -304,6 +304,7 @@ impl Cable {
             key: None,
             save_manifest: None,
             raw_manifest: None,
+            keep_state: false,
         };
         f(&mut p);
         self.command(|cx| commands::push(cx, &p))
@@ -580,6 +581,7 @@ fn a_failure_of_the_same_app_as_before_is_noticed() {
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
+            keep_state: false,
         };
         commands::push(&mut cx, &push)
     });
@@ -803,6 +805,7 @@ fn two(key: Option<BundleKeyFile>) -> Push {
         key,
         save_manifest: None,
         raw_manifest: None,
+        keep_state: false,
     }
 }
 
@@ -1005,6 +1008,7 @@ fn a_device_that_falls_silent_after_a_commit_is_reported_as_unknown() {
         key: Some(key(1)),
         save_manifest: None,
         raw_manifest: None,
+        keep_state: false,
     };
     let said = c.command(|cx| {
         /// Cuts the cable once `COMMIT` is out.
@@ -1123,6 +1127,7 @@ fn an_app_still_on_trial_is_not_called_confirmed() {
             key: Some(key(1)),
             save_manifest: None,
             raw_manifest: None,
+            keep_state: false,
         };
         commands::push(&mut cx, &push)
     });

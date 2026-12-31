@@ -170,6 +170,16 @@ impl<F: Flash> Kernel<F> {
         Manifest::parse(self.state.active.get()).ok()
     }
 
+    /// What the running app changed: how many of its cells the app before it did not have, and
+    /// their bytes. All of them if there is none before it, also after a rollback.
+    pub fn changed(&self) -> Option<(usize, u32)> {
+        let m = self.running()?;
+        let new = m
+            .entries()
+            .filter(|e| !lists(&self.state.prev, &e.blob_hash));
+        Some(new.fold((0, 0), |(n, bytes), e| (n + 1, bytes + e.len)))
+    }
+
     /// Loads the app that should run. Tries active, then previous (§6). None means idle.
     ///
     /// Only a bad signature, hash or image makes the previous app take over. A flash that cannot

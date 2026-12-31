@@ -93,19 +93,26 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --release --locked -- -D warnings
-      - name: Build the kernel
+      - name: Build the kernel for the FNK0104
         working-directory: firmware
-        run: |
-          cargo build --release --locked
-          # The start screen must name this commit, without the `+` of a changed one.
-          grep -aoE "v[0-9][0-9a-z.-]*  $(git rev-parse --short=7 HEAD)\+?" \
-            target/xtensa-esp32s3-none-elf/release/kernel | tee "$RUNNER_TEMP/build"
-          [ -s "$RUNNER_TEMP/build" ] && ! grep -qF + "$RUNNER_TEMP/build"
+        run: cargo build --release --locked
       - name: Lint and build the kernel for the ESP32-S3-RLCD-4.2
         working-directory: firmware
         run: |
           cargo clippy --release --locked --features rlcd42 --target-dir target/rlcd42 -- -D warnings
           cargo build --release --locked --features rlcd42 --target-dir target/rlcd42
+      - name: Check that the kernels name their board and this commit
+        run: |
+          check() { # board, its target directory
+            local kernel=firmware/$2/xtensa-esp32s3-none-elf/release/kernel
+            grep -aqF "for the board $1" "$kernel"
+            # The start screen must name this commit, without the `+` of a changed one.
+            grep -aoE "v[0-9][0-9a-z.-]*  $(git rev-parse --short=7 HEAD)\+?" "$kernel" | tee "$RUNNER_TEMP/build"
+            [ -s "$RUNNER_TEMP/build" ]
+            if grep -qF + "$RUNNER_TEMP/build"; then return 1; fi
+          }
+          check fnk0104 target
+          check rlcd42 target/rlcd42
       - name: Look for misaligned stack frames in the kernels
         run: |
           for dir in target target/rlcd42; do
@@ -115,8 +122,10 @@ jobs:
         run: tools/emulator/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kernel
-          path: firmware/target/xtensa-esp32s3-none-elf/release/kernel
+          name: kernels # keeps the paths below firmware/target
+          path: |
+            firmware/target/xtensa-esp32s3-none-elf/release/kernel
+            firmware/target/rlcd42/xtensa-esp32s3-none-elf/release/kernel
           if-no-files-found: error
 
   package:
@@ -136,8 +145,8 @@ jobs:
           path: target/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: kernel
-          path: firmware/target/xtensa-esp32s3-none-elf/release
+          name: kernels
+          path: firmware/target
       - name: Pack
         id: pack
         run: |
@@ -152,9 +161,11 @@ jobs:
           cd "$RUNNER_TEMP/try"
           target/release/charm --version
           # It must refuse to install without a backup, and get no further than that.
-          if out=$(tools/install.sh 2>&1); then exit 1; fi
-          echo "$out"
-          grep -q "no backup at" <<<"$out"
+          for board in fnk0104 rlcd42; do
+            if out=$(tools/install.sh --board "$board" 2>&1); then exit 1; fi
+            echo "$out"
+            grep -q "no backup at backups/$board" <<<"$out"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
