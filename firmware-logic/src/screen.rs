@@ -1,13 +1,12 @@
 //! The kernel's own screens.
 
 use crate::shadow::Shadow;
-use crate::splash::{self, Rgb, AMBER, DIM, GREEN, INK};
+use crate::splash::{self, Rgb, AMBER, DIM, GREEN, INK, RED};
+use crate::BOARD;
 use core::fmt::Write;
 use kernel_core::kernel::Ownership;
 use kernel_core::owners::format_fingerprint;
 use kernel_core::{Error, Result};
-
-const RED: Rgb = (255, 104, 96);
 
 /// What the kernel shows. `App`: the screen belongs to the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +80,7 @@ pub fn paint(s: &mut Shadow, screen: Screen, build: &str, device_id: &[u8; 8]) {
                 12,
                 DIM,
                 format_args!(
-                    "fnk0104  {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                    "{BOARD}  {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
                     id[0], id[1], id[2], id[3], id[4], id[5]
                 ),
             );

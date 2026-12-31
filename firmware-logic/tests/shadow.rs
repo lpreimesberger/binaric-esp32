@@ -17,6 +17,13 @@ fn pixels(s: &mut Shadow) -> Vec<u16> {
         .collect()
 }
 
+/// What a screen `width` wide shows of the simulator's 240 x 320, as far as both reach: all of it
+/// on the FNK0104.
+fn common(pixels: &[u16], width: i64) -> Vec<u16> {
+    let rows = pixels.chunks(width as usize).take(HEIGHT.min(320) as usize);
+    rows.flat_map(|row| &row[..240]).copied().collect()
+}
+
 /// Every pixel as in Binaric's simulator, and none changed outside of the returned box.
 #[test]
 fn text_and_rectangles_look_as_in_the_simulator() {
@@ -36,7 +43,10 @@ fn text_and_rectangles_look_as_in_the_simulator() {
         }
         sim.fill_rect(0, x, y, w, h, c.into());
     }
-    assert_eq!(pixels(&mut shadow), sim.framebuffer);
+    assert_eq!(
+        common(&pixels(&mut shadow), WIDTH),
+        common(&sim.framebuffer, 240)
+    );
 
     for (x, y, text, size_px, bg) in [
         (40, 110, "Touch me", 16, -1),
@@ -61,7 +71,11 @@ fn text_and_rectangles_look_as_in_the_simulator() {
         let changed = shadow.text(x, y, text, style);
         assert!(sim.draw_text_px(0, x, y, text, style).0);
         let after = pixels(&mut shadow);
-        assert_eq!(after, sim.framebuffer, "{text}");
+        assert_eq!(
+            common(&after, WIDTH),
+            common(&sim.framebuffer, 240),
+            "{text}"
+        );
         for (i, _) in before
             .iter()
             .zip(&after)

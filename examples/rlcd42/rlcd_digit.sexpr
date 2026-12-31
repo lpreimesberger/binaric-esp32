@@ -1,0 +1,20 @@
+; One digit, 60 x 100, of seven bars. Bits 0-6 of its byte: top, upper left, upper right, middle,
+; lower left, lower right, bottom.
+(program [hw] ((%d (cap display:0)) (%x i64) (%digit i64)) -> ((cap display:0) bool i64)
+  ((%in %bars) (prim bytes_at #x"77245d6d2e6b7b257f6f" %digit))
+  ((%dn %i %ok %err)
+    (theta ((%c (cap display:0) %d) (%i i64 0) (%ok bool true) (%err i64 0))
+      ((%i1 %bx) (prim bytes_at #x"00002c00002c00" %i))
+      ((%i2 %by) (prim bytes_at #x"0000002a2a2a54" %i))
+      ((%i3 %bw) (prim bytes_at #x"3c10103c10103c" %i))
+      ((%i4 %bh) (prim bytes_at #x"103a3a103a3a10" %i))
+      (%on (prim eq (prim bitand (prim shr_u %bars %i) 1) 1))
+      ((%c2 %k %e)
+        (if %on
+          (then
+            ((%f %fk %fe) (periph fill_rect 0 %c (prim add %x %bx) (prim add 85 %by) %bw %bh 0))
+            (results %f %fk %fe))
+          (else (results %c true 0))))
+      (%n (prim add %i 1))
+      (results (prim lt %n 7) %c2 %n (prim and %ok %k) (select %k %err %e))))
+  (results %dn %ok %err))

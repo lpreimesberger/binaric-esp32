@@ -11,6 +11,15 @@ collect their notices too. In the directory of the firmware crate, this lists th
     cargo tree --edges normal --format '{p} {l}'
 
 
+Waveshare ESP32-S3-RLCD-4.2 examples
+------------------------------------
+
+The setup commands of the ST7305 panel in firmware/src/rlcd42.rs, rewritten in Rust. Only in the
+kernel for that board.
+Source:   https://github.com/waveshareteam/ESP32-S3-RLCD-4.2 (display_bsp.cpp), modified
+License:  Apache-2.0. The full text is in LICENSE-APACHE.
+
+
 mldsa-native
 ------------
 

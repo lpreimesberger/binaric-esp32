@@ -98,11 +98,19 @@ fn the_root_is_empty_until_claimed() {
     let splash = |claimed| over(0, "root", Screen::Splash { claimed }, "v");
     let (open, claimed) = (splash(false), splash(true));
     // The root's edge has the colour of the bar with the status; its middle only with an owner.
-    let (edge, middle, bar) = ((100, 46), (120, 38), (24, 238));
+    let (edge, middle, bar) = if cfg!(feature = "rlcd42") {
+        ((72, 94), (92, 86), (188, 146))
+    } else {
+        ((100, 46), (120, 38), (24, 238))
+    };
     for s in [&open, &claimed] {
         assert_eq!(at(s, edge.0, edge.1), at(s, bar.0, bar.1));
     }
     assert_ne!(at(&open, middle.0, middle.1), at(&open, bar.0, bar.1));
     assert_eq!(at(&claimed, middle.0, middle.1), at(&claimed, bar.0, bar.1));
-    assert_ne!(at(&open, bar.0, bar.1), at(&claimed, bar.0, bar.1));
+    // Black and white has no colours for it.
+    assert_eq!(
+        at(&open, bar.0, bar.1) == at(&claimed, bar.0, bar.1),
+        cfg!(feature = "rlcd42")
+    );
 }

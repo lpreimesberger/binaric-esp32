@@ -1,0 +1,18 @@
+; A first app for the Waveshare ESP32-S3-RLCD-4.2: counts, in digits as large as 7 x 5 rectangles.
+(program [hw] ((%d (cap display:0)) (%tick i64)) -> ((cap display:0) bool i64)
+  ((%d1 %ok1 %e1)
+    (if (prim eq %tick 0)
+      (then
+        ((%a %k %e) (call @rlcd_frame %d))
+        (results %a %k %e))
+      (else (results %d true 0))))
+  ((%q %n) (prim div_u %tick 10))
+  ((%q2 %r) (prim rem_u %tick 10))
+  ((%d2 %ok2 %e2)
+    (if (prim eq %r 0)
+      (then
+        ((%a %ka %ea) (periph fill_rect 0 %d1 40 80 320 110 65535))
+        ((%b %kb %eb) (call @rlcd_number %a %n))
+        (results %b (prim and %ka %kb) (select %ka %eb %ea)))
+      (else (results %d1 true 0))))
+  (results %d2 (prim and %ok1 %ok2) (select %ok1 %e2 %e1)))
