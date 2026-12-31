@@ -76,6 +76,10 @@ impl Shadow {
         }
     }
 
+    pub fn bytes(&self) -> &[u8] {
+        self.0.as_flattened()
+    }
+
     /// The pixels of `a` in row `y`.
     pub fn row(&mut self, a: Area, y: i64) -> &mut [[u8; 2]] {
         let at = y * WIDTH;

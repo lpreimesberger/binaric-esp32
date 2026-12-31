@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Binaric board</title>
+<style>
+  :root { color-scheme: dark }
+  * { box-sizing: border-box }
+  body { margin: 0; height: 100vh; display: flex; gap: 3vw; padding: 3vw; align-items: center;
+    justify-content: center; background: #10151b; color: #cfd8e3; font: 15px/1.5 "DejaVu Sans Mono", monospace }
+  #code { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: center }
+  #code[hidden] { display: none }
+  pre { margin: 0; width: 100%; max-height: 100%; overflow: hidden; font: inherit;
+    font-size: clamp(11px, 1.12vw, 26px); white-space: pre-wrap; overflow-wrap: anywhere }
+  pre div { padding: 0 .7em; border-left: .25em solid transparent; min-height: 1.5em }
+  .add { background: #12362a; border-color: #3ecf8e; color: #d6ffe9 }
+  .del { background: #3a1d22; border-color: #f0707a; color: #ffdfe1 }
+  .head { color: #ffd479; font-weight: bold }
+  .dim { color: #7b8a9a }
+  #board { flex: 0 1 auto; background: #f4f5f3; padding: 1.6vw; border-radius: 1.4vw;
+    box-shadow: 0 1.2vw 4vw #0009 }
+  #glass { background: #c8d0ce; line-height: 0 }
+  #glass.colour { background: none }
+  img { display: block; image-rendering: pixelated; mix-blend-mode: multiply; height: auto;
+    width: min(90vw, 120vh) }
+  .two img { width: 47vw }
+  .colour img { mix-blend-mode: normal; width: auto; height: 80vh }
+</style>
+<div id="code" hidden><pre></pre></div>
+<div id="board"><div id="glass"><img alt="The board's screen"></div></div>
+<script>
+  const img = document.querySelector('img'), glass = document.querySelector('#glass');
+  const code = document.querySelector('#code'), pre = document.querySelector('pre');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function screen() {
+    for (let number = 0; ;) {
+      try {
+        const r = await fetch('/screen/' + number);
+        if (r.status !== 200) continue;
+        number = r.headers.get('X-Number');
+        const url = URL.createObjectURL(await r.blob()), old = img.src;
+        img.src = url;
+        await img.decode();
+        glass.classList.toggle('colour', img.naturalHeight > img.naturalWidth);
+        if (old) URL.revokeObjectURL(old);
+      } catch { await sleep(500) }
+    }
+  }
+  // Makes a long text small enough for the window.
+  function fit() {
+    pre.style.fontSize = '';
+    for (let px = parseFloat(getComputedStyle(pre).fontSize); px > 7 && pre.scrollHeight > pre.clientHeight;)
+      pre.style.fontSize = (px -= .5) + 'px';
+  }
+  addEventListener('resize', fit);
+  // Colours a diff. Everything goes in as text, never as HTML.
+  async function beside() {
+    for (let last = null; ; await sleep(150)) {
+      try {
+        const r = await fetch('/beside');
+        if (r.status !== 200) return;
+        const text = await r.text();
+        if (text === last) continue;
+        last = text;
+        code.hidden = false;
+        document.body.classList.add('two');
+        pre.replaceChildren(...text.replace(/\n$/, '').split('\n').map(line => {
+          const div = document.createElement('div');
+          div.textContent = line;
+          div.className = line.startsWith('# ') ? 'head' : line.startsWith('+') ? 'add'
+            : line.startsWith('-') ? 'del' : /^[;$@]/.test(line.trim()) ? 'dim' : '';
+          return div;
+        }));
+        fit();
+      } catch { await sleep(500) }
+    }
+  }
+  screen(); beside();
+</script>

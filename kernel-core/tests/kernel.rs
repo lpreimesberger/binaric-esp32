@@ -74,6 +74,25 @@ fn an_unclaimed_device_runs_unsigned_apps() {
 }
 
 #[test]
+fn the_device_knows_what_an_update_changed() {
+    let mut d = Dev::blank();
+    assert_eq!(d.k.changed(), None);
+    let (a, b) = (counter(1), counter(2));
+    let bytes = |c: &Cells| c.cells.iter().map(|(_, b)| b.len() as u32).sum::<u32>();
+    d.push(&a.manifest(None, 1), &a).unwrap();
+    assert_eq!(d.k.changed(), Some((2, bytes(&a))));
+    d.k.confirm().unwrap();
+    d.push(&b.manifest(None, 2), &b).unwrap();
+    let new = b.cells.iter().filter(|c| !a.cells.contains(c));
+    let new: Vec<_> = new.map(|(_, b)| b.len() as u32).collect();
+    let want = Some((new.len(), new.iter().sum()));
+    assert_eq!(d.k.changed(), want);
+    d.k.confirm().unwrap();
+    d.reset(false);
+    assert_eq!(d.k.changed(), want, "after a restart");
+}
+
+#[test]
 fn an_unclaimed_device_ignores_signatures() {
     let mut d = Dev::blank();
     let c = counter(1);

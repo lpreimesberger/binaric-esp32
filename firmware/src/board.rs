@@ -20,8 +20,10 @@ use esp_hal::spi::Mode as SpiMode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::{Duration, Rate};
 use firmware_logic::shadow::{Area, Shadow};
+use firmware_logic::strip::Strip;
 use firmware_logic::tick::{End, Tick};
 use firmware_logic::watchdog::I2C_MS;
+use kernel_core::proto::screen::{Head, Pixels, answer, part};
 use static_cell::StaticCell;
 
 const SAMPLE_RATE: u32 = 16_000;
@@ -123,6 +125,8 @@ struct Lcd {
     cs: Output<'static>,
     /// None until the PSRAM works.
     shadow: Option<&'static mut Shadow>,
+    /// Counts the changes to the screen.
+    frame: u32,
 }
 
 impl Lcd {
@@ -167,6 +171,7 @@ impl Lcd {
         if let Some(shadow) = &mut self.shadow {
             shadow.fill(area, rgb565);
         }
+        self.frame = self.frame.wrapping_add(1);
         let mut line = [0u8; 480];
         for px in line.as_chunks_mut::<2>().0 {
             *px = rgb565.to_be_bytes();
@@ -228,6 +233,7 @@ impl Lcd {
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<(), Failed> {
         let shadow = self.shadow.take().ok_or(Failed)?;
+        self.frame = self.frame.wrapping_add(1);
         let r = match draw(shadow) {
             Some(area) => self.write(area, |spi| {
                 for y in area.y0..area.y1 {
@@ -379,6 +385,7 @@ impl Board {
             dc: Output::new(w.lcd_dc, Level::High, OutputConfig::default()),
             cs: Output::new(w.lcd_cs, Level::High, OutputConfig::default()),
             shadow: None,
+            frame: 0,
         };
         lcd.init().ok()?;
         lcd.fill((0, 0, LCD_W, LCD_H), 0, &mut || false).ok()?;
@@ -453,6 +460,24 @@ impl Board {
     pub fn set_shadow(&mut self, shadow: &'static mut Shadow) {
         self.lcd.shadow = Some(shadow);
         self.clear();
+    }
+
+    /// This screen has no room for it.
+    pub fn set_strip(&mut self, _: Strip) {}
+
+    /// Answers `SCREEN`. No copy is kept, so parts of a picture that changes meanwhile may not
+    /// belong together.
+    pub fn screen(&mut self, request: &[u8], reply: &mut [u8]) -> usize {
+        let head = Head {
+            width: LCD_W as u16,
+            height: LCD_H as u16,
+            pixels: Pixels::Rgb565,
+            frame: self.lcd.frame,
+        };
+        match (part(request), &self.lcd.shadow) {
+            (Ok(n), Some(shadow)) => answer(reply, &head, n, shadow.bytes()),
+            _ => answer(reply, &head, 0, &[]),
+        }
     }
 
     pub fn begin_tick(&mut self, now_ms: u64) {

@@ -1,6 +1,6 @@
 [package]
 name = "charm"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -10,6 +10,7 @@ binaric = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d345
 binaric-crypto-rt = { git = "https://github.com/lpreimesberger/Binaric.git", rev = "25d3456951b726158fbd62f8869f3d05c01346c1" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 kernel-core = { path = "../kernel-core" }
+png = "0.18"
 # Without its default libudev, which needs a system library; /sys gives the USB ids as well.
 serialport = { version = "4", default-features = false }
 

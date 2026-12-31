@@ -1,0 +1,17 @@
+; A room station for the Waveshare ESP32-S3-RLCD-4.2. Reads the SHTC3 twice a second: wakes it,
+; starts a measurement, and shows the result 30 ms later. The state counts the readings.
+(program [hw] ((%d (cap display:0)) (%i (cap i2c:0)) (%tick i64) (%n i64))
+  -> ((cap display:0) (cap i2c:0) bool i64 i64)
+  (%d1
+    (if (prim eq %tick 0)
+      (then (%a (call @st_paper %d)) (results %a))
+      (else (results %d))))
+  ((%q %step) (prim rem_u %tick 50))
+  (%i1 (call @st_ask %i %step))
+  ((%d2 %i2 %n1)
+    (if (prim eq %step 4)
+      (then
+        ((%a %b) (call @st_show %d1 %i1 %n))
+        (results %a %b (prim add %n 1)))
+      (else (results %d1 %i1 %n))))
+  (results %d2 %i2 true 0 %n1))

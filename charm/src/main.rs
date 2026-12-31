@@ -2,10 +2,12 @@ use anyhow::{Context, Result};
 use binaric::bundle::{load_key_file, load_pubkey_file, TrustedPubKey};
 use charm::commands::{self, Clock, Cx, Push};
 use charm::output::{report, Clean};
-use charm::{link, pack};
+use charm::{link, pack, screen};
 use clap::{Args, Parser, Subcommand};
 use kernel_core::sig::OwnerKey;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Claims a Binaric kernel and sends it signed apps over USB.
@@ -49,6 +51,22 @@ enum Command {
         #[command(flatten)]
         seq: SeqArgs,
     },
+    /// Save the picture on the board's screen as a PNG, or show it live on a web page.
+    Screen {
+        /// The PNG file.
+        #[arg(required_unless_present = "live", conflicts_with = "live")]
+        file: Option<PathBuf>,
+        /// Serve a page with the live screen to this PC's browser. `charm push` works meanwhile.
+        #[arg(long)]
+        live: bool,
+        /// TCP port for the page.
+        #[arg(long, default_value_t = 8042, requires = "live")]
+        at: u16,
+        /// Show this text file beside the screen, and follow its changes. Lines that start with
+        /// + or - are coloured like a diff.
+        #[arg(long, requires = "live")]
+        beside: Option<PathBuf>,
+    },
     /// Explain how to remove the owners and the app, and wait for it.
     Reset,
 }
@@ -80,6 +98,11 @@ struct PushArgs {
     /// Public key file (.bpub.json) of an author who must have signed the bundle.
     #[arg(long)]
     trust: Vec<PathBuf>,
+    /// Let the new app go on with the state of the running one. Only for another version of the
+    /// same app: a state means nothing to a different one. The old app gets it back if the new one
+    /// fails.
+    #[arg(long)]
+    keep_state: bool,
     /// Keep a copy of the manifest.
     #[arg(long, hide = true)]
     save_manifest: Option<PathBuf>,
@@ -122,6 +145,17 @@ fn run(cli: Cli) -> Result<()> {
     let job: Job = match cli.command {
         Command::Status => Box::new(commands::status),
         Command::Reset => Box::new(commands::reset),
+        Command::Screen {
+            file: Some(file), ..
+        } => Box::new(move |cx| {
+            let head = screen::save(cx.link, &file)?;
+            let (w, h) = (head.width, head.height);
+            writeln!(cx.out, "saved {} ({w}x{h})", file.display())?;
+            Ok(())
+        }),
+        Command::Screen { at, beside, .. } => {
+            return live(cli.port.as_deref(), cli.verbose, at, beside)
+        }
         Command::Claim { owners } => {
             let keys = owner_keys(&owners)?;
             Box::new(move |cx| commands::claim(cx, &keys))
@@ -145,6 +179,7 @@ fn run(cli: Cli) -> Result<()> {
                 key: a.key.as_deref().map(load_key_file).transpose()?,
                 save_manifest: a.save_manifest,
                 raw_manifest: a.raw_manifest.as_deref().map(read).transpose()?,
+                keep_state: a.keep_state,
             };
             Box::new(move |cx| commands::push(cx, &push))
         }
@@ -155,6 +190,25 @@ fn run(cli: Cli) -> Result<()> {
         clock: &mut SystemClock(Instant::now()),
         out: Clean::new(&mut std::io::stdout()),
     })
+}
+
+/// Until Ctrl-C. A board that is unplugged or restarts may come back.
+fn live(port: Option<&str>, verbose: bool, at: u16, beside: Option<PathBuf>) -> Result<()> {
+    let mirror = Arc::new(screen::Mirror::default());
+    let at = screen::serve(at, mirror.clone(), beside)?;
+    println!("live: http://127.0.0.1:{at}  (Ctrl-C ends it)");
+    let mut said = String::new();
+    loop {
+        let r = link::open(port, verbose).and_then(|mut l| screen::watch(&mut l, &mirror));
+        if let Err(e) = r {
+            let text = format!("{e:#}");
+            if text != said {
+                report(&e, std::io::stderr());
+                said = text;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 fn main() -> std::process::ExitCode {

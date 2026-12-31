@@ -1,0 +1,12 @@
+; The temperature, large, in tenths of a degree. The board warms its sensor by about 4 degrees
+; (Waveshare's own code takes off the same).
+(program [hw] ((%d (cap display:0)) (%raw bytes)) -> ((cap display:0))
+  (%word (call @st_word %raw 0))
+  (%t (prim sub (prim shr_u (prim mul %word 1750) 16) 490))
+  ((%k1 %whole) (prim div_s %t 10))
+  ((%k2 %tenth) (prim rem_s %t 10))
+  (%digits (prim str_concat (prim i64_to_str %whole) "." (prim i64_to_str %tenth)))
+  (%text (select (prim eq (prim bytes_len %raw) 6) %digits "--.-"))
+  ((%d1 %k3 %e3) (periph draw_text 0 %d 16 44 %text 8 0 65535))
+  ((%d2 %k4 %e4) (periph draw_text/2 0 %d1 208 38 "°C" 1 32 0 65535))
+  (results %d2))

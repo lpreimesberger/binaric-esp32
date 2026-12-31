@@ -1,0 +1,13 @@
+; The PCF85063 counts from 0 until somebody sets it. Bit 7 of the seconds is on until then. A short
+; time without power does not stop it.
+(program [hw] ((%d (cap display:0)) (%i (cap i2c:0))) -> ((cap display:0) (cap i2c:0))
+  ((%i1 %ok %raw %err) (periph i2c_xfer 0 %i 81 #x"04" 3))
+  (%h (call @st_bcd %raw 2 63))
+  (%m (call @st_bcd %raw 1 127))
+  (%s (call @st_bcd %raw 0 127))
+  ((%k %sec) (prim bytes_at %raw 0))
+  (%label (select (prim lt 127 %sec) "clock on for " "time "))
+  (%text (prim str_concat %label %h ":" %m ":" %s))
+  ((%d1 %k1 %e1) (periph fill_rect 0 %d 0 134 400 26 0))
+  ((%d2 %k2 %e2) (periph draw_text/2 0 %d1 16 137 %text 1 18 65535 -1))
+  (results %d2 %i1))

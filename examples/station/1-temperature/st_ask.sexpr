@@ -1,0 +1,10 @@
+; Step 0 wakes the SHTC3 and step 1 starts a measurement, temperature first.
+(program [hw] ((%i (cap i2c:0)) (%step i64)) -> ((cap i2c:0))
+  (%i1
+    (if (prim lt %step 2)
+      (then
+        (%cmd (select (prim eq %step 0) #x"3517" #x"7866"))
+        ((%a %ok %in %err) (periph i2c_xfer 0 %i 112 %cmd 0))
+        (results %a))
+      (else (results %i))))
+  (results %i1))

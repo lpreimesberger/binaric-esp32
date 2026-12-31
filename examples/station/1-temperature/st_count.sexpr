@@ -1,0 +1,5 @@
+; How many readings. Goes on through an update.
+(program [hw] ((%d (cap display:0)) (%n i64)) -> ((cap display:0))
+  (%text (prim str_concat "reading " (prim i64_to_str (prim add %n 1))))
+  ((%d1 %k %e) (periph draw_text/2 0 %d 252 10 %text 1 18 0 65535))
+  (results %d1))

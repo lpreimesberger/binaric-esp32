@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod carry;
 #[cfg(feature = "rlcd42")]
 pub mod mono;
 pub mod nor;
@@ -12,6 +13,7 @@ pub mod port;
 pub mod screen;
 pub mod shadow;
 pub mod splash;
+pub mod strip;
 pub mod tick;
 pub mod watchdog;
 

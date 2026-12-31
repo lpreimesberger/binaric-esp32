@@ -1,0 +1,8 @@
+; The humidity in percent. Breathe on the board!
+(program [hw] ((%d (cap display:0)) (%raw bytes)) -> ((cap display:0))
+  (%word (call @st_word %raw 3))
+  (%h (prim shr_u (prim mul %word 100) 16))
+  (%text (prim str_concat (prim i64_to_str %h) "% "))
+  ((%d1 %k1 %e1) (periph draw_text/2 0 %d 284 44 "humidity" 1 18 0 -1))
+  ((%d2 %k2 %e2) (periph draw_text 0 %d1 284 72 %text 5 0 65535))
+  (results %d2))

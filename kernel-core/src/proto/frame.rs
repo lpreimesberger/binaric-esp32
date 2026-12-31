@@ -6,6 +6,8 @@ pub const BEGIN: u8 = 2;
 pub const DATA: u8 = 3;
 pub const END: u8 = 4;
 pub const COMMIT: u8 = 5;
+/// Part of the picture on the screen, see `screen`. The firmware answers it, not `Session`.
+pub const SCREEN: u8 = 6;
 pub const REPLY: u8 = 0x80;
 
 pub const MAX_PAYLOAD: usize = 1040;

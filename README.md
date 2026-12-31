@@ -18,7 +18,7 @@ Supported boards, both with an ESP32-S3 and 16 MB flash:
 | Board | Name for `--board` | Apps can use |
 |---|---|---|
 | Freenove FNK0104 | `fnk0104`, the default | 240x320 colour screen, touch, LED, sound |
-| Waveshare ESP32-S3-RLCD-4.2 | `rlcd42` | 400x300 black and white screen |
+| Waveshare ESP32-S3-RLCD-4.2 | `rlcd42` | 400x276 black and white screen, temperature, humidity, clock |
 
 Updates go over USB. Version 1 has no Wi-Fi.
 
@@ -71,10 +71,10 @@ espflash write-bin 0x0 backups/fnk0104-factory.bin
 
 ## The Waveshare ESP32-S3-RLCD-4.2
 
-It is new here: releases contain only the kernel for the FNK0104, so build this one yourself. `install.sh` and
-`charm push` need the board's name.
+Releases from v0.5.0 on contain its kernel too. `install.sh` and `charm push` need the board's name.
 
 ```bash
+# In a checkout; a release has it built:
 (cd firmware && cargo build --release --features rlcd42 --target-dir target/rlcd42)
 tools/install.sh --board rlcd42 --backup
 tools/install.sh --board rlcd42
@@ -88,7 +88,38 @@ The factory firmware of the board tried here left USB 10 seconds after power-on.
 the backup within that time. After the backup it runs again, so do the same for the installation.
 
 The screen shows shades as patterns of black and white dots, and everything that a tick draws appears at once.
-Touch, LED and sound return errno 6. Claiming needs the BOOT button, which is not tested on this board yet.
+Touch, LED and sound return errno 6. The microphones and the battery voltage are not available to apps. Claiming needs the BOOT button, which is not tested on this board yet.
+
+The bottom 24 rows belong to the kernel. They show the start of the running app's hash, how many of its cells
+the last update brought, and whether it is on trial, confirmed, or back after a rollback. An app that draws
+there is painted over.
+
+Apps reach two chips on `i2c:0`, with up to 32 bytes each way: the SHTC3 (address 112, temperature and
+humidity) and the PCF85063 clock (address 81). Other addresses return errno 6.
+
+### The show: a station that grows
+
+```bash
+cargo build --release -p charm
+examples/station/demo.sh           # asks before every step
+examples/station/demo.sh --loop    # runs by itself, over and over
+```
+
+Open http://127.0.0.1:8042 for the changed code beside the live screen. The app starts with the temperature. Three
+patches add the humidity, a graph and the clock, and the count of readings goes on through all of them. The
+fourth has one wrong number and never ends, so the board goes back to the version before.
+
+## See the screen on the PC
+
+```bash
+target/release/charm screen shot.png             # one picture
+target/release/charm screen --live               # a web page, at http://127.0.0.1:8042
+target/release/charm screen --live --beside FILE # with a text file next to it, such as a diff
+```
+
+The page is only for this PC, and `charm push` works while it is open. It needs a kernel from v0.5.0 on, and so does
+`charm push --keep-state`, which starts the new app with the state that the old one had. Anyone who can use the
+USB port can read the screen, whether the board is claimed or not.
 
 ## The start screen
 
@@ -208,6 +239,9 @@ took 1.8 s, an update with 2 of its 4 cells 1.7 s, and an app that hangs was rol
 for the other board is refused, and the app comes back after a restart. Claiming and signed pushes are not tested
 on it.
 
+With v0.5.0 on the same board, `charm screen` took 0.03 s, and the patches of `examples/station` 1.4 to 1.7 s each, with
+the live page open.
+
 Touch input works, tried with the Copper demo's button. Not tested on the board yet with this kernel: sound
 and the LED, which no example app uses, and a signed push of an app as large as the Copper demo.
 
@@ -218,7 +252,7 @@ cargo test                 # formats, ownership, updates, power cuts on simulate
 tools/emulator/run.sh      # crypto and a push on an emulated ESP32-S3
 ```
 
-CI runs all of this for every pull request. A push to `main` also publishes a release with the kernel, `charm`
+CI runs all of this for every pull request. A push to `main` also publishes a release with both kernels, `charm`
 for Linux and the install script, tagged with the version in `firmware/Cargo.toml` and `charm/Cargo.toml`.
 To release again, raise both versions; otherwise nothing is published.
 

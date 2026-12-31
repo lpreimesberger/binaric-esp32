@@ -1,5 +1,7 @@
 //! The Waveshare ESP32-S3-RLCD-4.2, and the contracts that apps may use. It has a screen, but no
-//! touch panel and no LED, and its sound is not supported: those contracts return `ENXIO`.
+//! touch panel and no LED, and its sound is not supported: those contracts return `ENXIO`. The
+//! I2C bus (SDA 13, SCL 14) reaches only the SHTC3 sensor for temperature and humidity at 0x70 and
+//! the PCF85063 clock at 0x51, not the codecs of speaker and microphones.
 //!
 //! ST7305, 400x300, black and white, reflective, on SPI2 (SCK 11, MOSI 12, CS 40, DC 5, reset 41).
 //! The setup of the panel follows Waveshare's examples (Apache-2.0),
@@ -9,19 +11,28 @@ use crate::{log, sys};
 use binaric_embed::{EmbedHost, FontStyle, TEXT_MAX_BYTES, TextStyle, text_runs};
 use esp_hal::Blocking;
 use esp_hal::gpio::{Level, Output, OutputConfig};
+use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::peripherals as p;
 use esp_hal::spi::Mode as SpiMode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
-use esp_hal::time::Rate;
+use esp_hal::time::{Duration, Rate};
 use firmware_logic::mono::Mono;
 use firmware_logic::shadow::{Area, Shadow};
 use firmware_logic::splash::{HEIGHT, WIDTH};
+use firmware_logic::strip::{APP_HEIGHT, Strip};
 use firmware_logic::tick::{End, Tick};
+use firmware_logic::watchdog::I2C_MS;
+use kernel_core::proto::screen::{Head, Pixels, answer, part};
 use static_cell::ConstStaticCell;
 
 const EIO: i64 = 5;
 const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
+
+/// The devices on the I2C bus that apps may use.
+const SENSORS: [i64; 2] = [0x70, 0x51];
+/// Far more than the sensors need.
+const I2C_BYTES: usize = 32;
 
 /// Pixels that are drawn between two looks at the clock.
 const STEP: i64 = 4_000;
@@ -67,6 +78,9 @@ pub struct Wires {
     pub mosi: p::GPIO12<'static>,
     pub lcd_cs: p::GPIO40<'static>,
     pub lcd_reset: p::GPIO41<'static>,
+    pub i2c0: p::I2C0<'static>,
+    pub sda: p::GPIO13<'static>,
+    pub scl: p::GPIO14<'static>,
 }
 
 /// The board's `Wires` out of all peripherals.
@@ -79,6 +93,9 @@ macro_rules! wires {
             mosi: $p.GPIO12,
             lcd_cs: $p.GPIO40,
             lcd_reset: $p.GPIO41,
+            i2c0: $p.I2C0,
+            sda: $p.GPIO13,
+            scl: $p.GPIO14,
         }
     };
 }
@@ -97,6 +114,8 @@ struct Lcd {
     /// None until the PSRAM works.
     shadow: Option<&'static mut Shadow>,
     unsent: Option<Area>,
+    /// Counts what `send` has sent.
+    frame: u32,
 }
 
 impl Lcd {
@@ -161,6 +180,7 @@ impl Lcd {
         self.cs.set_high();
         r.map_err(|_| Failed)?;
         self.unsent = None;
+        self.frame = self.frame.wrapping_add(1);
         Ok(())
     }
 
@@ -236,6 +256,10 @@ fn parts(a: Area) -> impl Iterator<Item = Area> {
 
 pub struct Board {
     lcd: Lcd,
+    i2c: Option<I2c<'static, Blocking>>,
+    strip: Option<Strip>,
+    /// What `screen` gives away, and its number.
+    copy: (&'static mut Mono, u32),
     tick: Tick,
 }
 
@@ -265,10 +289,23 @@ impl Board {
             mono: MONO.take(),
             shadow: None,
             unsent: None,
+            frame: 0,
         };
         lcd.init().ok()?;
+        let limit = Duration::from_millis(I2C_MS.into());
+        let config = I2cConfig::default()
+            .with_frequency(Rate::from_khz(400))
+            .with_software_timeout(SoftwareTimeout::Transaction(limit));
+        let i2c = I2c::new(w.i2c0, config).map(|i| i.with_sda(w.sda).with_scl(w.scl));
+        if let Err(e) = &i2c {
+            log!("i2c: {e:?}; i2c_xfer returns EIO");
+        }
+        static COPY: ConstStaticCell<Mono> = ConstStaticCell::new(Mono::BLACK);
         Some(Self {
             lcd,
+            i2c: i2c.ok(),
+            strip: None,
+            copy: (COPY.take(), 0),
             tick: Tick::begin(0),
         })
     }
@@ -282,12 +319,47 @@ impl Board {
         self.clear();
     }
 
+    /// Shown under the app from the next tick on. An app can paint over it, but never shows that:
+    /// `end_tick` puts it back before anything is sent.
+    pub fn set_strip(&mut self, strip: Strip) {
+        if self.strip != Some(strip) {
+            self.strip = Some(strip);
+            self.lcd.changed(Area::clip(0, APP_HEIGHT, WIDTH, HEIGHT));
+        }
+    }
+
+    /// Answers `SCREEN`.
+    pub fn screen(&mut self, request: &[u8], reply: &mut [u8]) -> usize {
+        let wanted = part(request);
+        if wanted == Ok(0) {
+            self.copy.0.clone_from(self.lcd.mono);
+            self.copy.1 = self.lcd.frame;
+        }
+        let head = Head {
+            width: WIDTH as u16,
+            height: HEIGHT as u16,
+            pixels: Pixels::Mono,
+            frame: self.copy.1,
+        };
+        match wanted {
+            Ok(n) => answer(reply, &head, n, self.copy.0.bytes()),
+            Err(_) => answer(reply, &head, 0, &[]),
+        }
+    }
+
     pub fn begin_tick(&mut self, now_ms: u64) {
         self.tick = Tick::begin(now_ms);
     }
     /// Shows what the app has drawn, all at once. The verdict on the tick, and when the next one
     /// may start.
     pub fn end_tick(&mut self, now_ms: u64) -> (End, u64) {
+        if self.lcd.unsent.is_some_and(|a| a.y1 > APP_HEIGHT)
+            && let Some(strip) = self.strip
+        {
+            let _ = self
+                .lcd
+                .paint(|shadow| Some(strip.paint(shadow)), &mut || false);
+        }
         self.show();
         (self.tick.end(now_ms), self.tick.next())
     }
@@ -301,6 +373,9 @@ impl Board {
     pub fn clear(&mut self) {
         let _ = self.lcd.fill((0, 0, WIDTH, HEIGHT), 0, &mut || false);
         self.show();
+        if self.strip.is_some() {
+            self.lcd.changed(Area::clip(0, APP_HEIGHT, WIDTH, HEIGHT));
+        }
     }
     /// Shows what `draw` paints, all at once. Needs the shadow.
     pub fn paint(&mut self, draw: impl FnOnce(&mut Shadow)) {
@@ -363,7 +438,7 @@ impl EmbedHost for Board {
         if w < 0 || h < 0 {
             return (false, EINVAL);
         }
-        let Self { lcd, tick } = self;
+        let Self { lcd, tick, .. } = self;
         if over(tick) {
             return (false, EIO);
         }
@@ -384,7 +459,7 @@ impl EmbedHost for Board {
         if !style.is_valid() || text.len() > TEXT_MAX_BYTES {
             return (false, EINVAL);
         }
-        let Self { lcd, tick } = self;
+        let Self { lcd, tick, .. } = self;
         if over(tick) {
             return (false, EIO);
         }
@@ -405,12 +480,46 @@ impl EmbedHost for Board {
         if !style.is_valid() || text.len() > TEXT_MAX_BYTES {
             return (false, EINVAL);
         }
-        let Self { lcd, tick } = self;
+        let Self { lcd, tick, .. } = self;
         if over(tick) {
             return (false, EIO);
         }
-        let draw = |shadow: &mut Shadow| shadow.text(x, y, text, style);
-        done(lcd.paint(draw, &mut || over(tick)))
+        let Some(shadow) = &mut lcd.shadow else {
+            return (false, EIO);
+        };
+        let area = shadow.text(x, y, text, style);
+        lcd.mono.text(x, y, text, style);
+        lcd.changed(area);
+        (true, 0)
+    }
+
+    /// Writes, then reads if `out` has room.
+    fn i2c_xfer(
+        &mut self,
+        bus: u16,
+        addr: i64,
+        write: &[u8],
+        out: &mut [u8],
+    ) -> (bool, usize, i64) {
+        if bus != 0 || !SENSORS.contains(&addr) {
+            return (false, 0, ENXIO);
+        }
+        if write.len() > I2C_BYTES || out.len() > I2C_BYTES || write.len() + out.len() == 0 {
+            return (false, 0, EINVAL);
+        }
+        if over(&mut self.tick) {
+            return (false, 0, EIO);
+        }
+        let addr = addr as u8;
+        let r = self.i2c.as_mut().map(|i| match (write, &mut *out) {
+            (w, []) => i.write(addr, w),
+            ([], r) => i.read(addr, r),
+            (w, r) => i.write_read(addr, w, r),
+        });
+        match r {
+            Some(Ok(())) => (true, out.len(), 0),
+            _ => (false, 0, EIO),
+        }
     }
 
     fn touch_read(&mut self, _: u16) -> (bool, i64, i64, i64, i64) {

@@ -529,6 +529,8 @@ pub struct Push {
     pub save_manifest: Option<PathBuf>,
     /// Send this instead of making a manifest.
     pub raw_manifest: Option<Vec<u8>>,
+    /// The new app goes on with the state of the old one.
+    pub keep_state: bool,
 }
 
 pub fn push(cx: &mut Cx, p: &Push) -> Result<()> {
@@ -553,7 +555,7 @@ pub fn push(cx: &mut Cx, p: &Push) -> Result<()> {
             .with_context(|| format!("cannot write {}", path.display()))?;
     }
     fill(cx, &p.app, &manifest, &m)?;
-    commit(cx, &before, &m)?;
+    commit(cx, &before, &m, p.keep_state)?;
     confirm(cx, &m)
 }
 
@@ -609,8 +611,9 @@ fn fill(cx: &mut Cx, app: &Package, manifest: &[u8], m: &Manifest) -> Result<()>
 }
 
 /// Returns only if the device took the app. Never sends `COMMIT` twice.
-fn commit(cx: &mut Cx, before: &Status, m: &Manifest) -> Result<()> {
-    let e = match ask(cx.link, COMMIT, b"") {
+fn commit(cx: &mut Cx, before: &Status, m: &Manifest, keep_state: bool) -> Result<()> {
+    let how = if keep_state { KEEP_STATE } else { b"" };
+    let e = match ask(cx.link, COMMIT, how) {
         Ok(_) => return Ok(()),
         Err(e) if e.is_unclear() => e,
         Err(e) => return Err(e.into()),

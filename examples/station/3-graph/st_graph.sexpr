@@ -1,0 +1,15 @@
+; The humidity over time: one bar per reading, 92 across the screen, then over the oldest ones.
+; Dots mark every 25 %.
+(program [hw] ((%d (cap display:0)) (%raw bytes) (%n i64)) -> ((cap display:0))
+  (%word (call @st_word %raw 3))
+  (%h (prim shr_u (prim mul %word 100) 16))
+  ((%k %column) (prim rem_u %n 92))
+  (%x (prim add 16 (prim mul %column 4)))
+  ((%d1 %k1 %e1) (periph fill_rect 0 %d %x 168 12 101 65535))
+  ((%d2 %y1)
+    (theta ((%c (cap display:0) %d1) (%y i64 168))
+      ((%c1 %k2 %e2) (periph fill_rect 0 %c %x %y 1 1 0))
+      (%next (prim add %y 25))
+      (results (prim lt %next 269) %c1 %next)))
+  ((%d3 %k3 %e3) (periph fill_rect 0 %d2 %x (prim sub 268 %h) 3 %h 0))
+  (results %d3))

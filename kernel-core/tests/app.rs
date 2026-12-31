@@ -129,6 +129,19 @@ fn hardware_outside_the_policy_is_denied() {
 }
 
 #[test]
+fn only_the_first_i2c_bus_is_granted() {
+    let app = |bus| {
+        format!(
+            "(program [hw] ((%b (cap i2c:{bus})) (%t i64)) -> ((cap i2c:{bus}) bool i64)
+            ((%c %ok %data %err) (periph i2c_xfer {bus} %b 112 #x\"3517\" 0))
+            (results %c %ok %err))"
+        )
+    };
+    assert_eq!(check_source(&app(0)), Ok(()));
+    assert_eq!(check_source(&app(1)), Err(Error::PolicyDenied));
+}
+
+#[test]
 fn effects_outside_the_policy_are_denied() {
     let print = "(program [io] ((%o (cap stdout)) (%t i64)) -> ((cap stdout) bool i64)
         (%s (const str \"x\")) (%o1 (bedrock stdout_write %o %s)) (%ok (const bool true))
